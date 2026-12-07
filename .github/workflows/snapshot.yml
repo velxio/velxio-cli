@@ -61,6 +61,13 @@ jobs:
         if: steps.compare.outputs.changed == 'true'
         run: |
           bun run scripts/update-snapshot.ts "$CAPABILITIES_URL"
+          # The refreshed file against main's: if only generated_at moved, the
+          # live table changed back since the compare and there is nothing to propose.
+          git show HEAD:src/capabilities/snapshot.json > "$RUNNER_TEMP/main-snapshot.json"
+          if bun run scripts/update-snapshot.ts --check src/capabilities/snapshot.json --snapshot "$RUNNER_TEMP/main-snapshot.json"; then
+            echo "::notice::the live table matches main again; nothing to propose"
+            exit 0
+          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch -C "$BRANCH"
