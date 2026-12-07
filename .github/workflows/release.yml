@@ -337,7 +337,20 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$RUNNER_TEMP/release.json"
           bun scripts/release.ts check-assets meta/assets.json "$RUNNER_TEMP/release.json" "$TAG"
           echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Latest only when no published release is higher
+        id: latest
+        run: |
+          # A patch of an older line (0.2.5 after 0.3.0) must not become the
+          # "latest" release that install.sh and install.ps1 download.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          latest="$(bun scripts/release.ts latest "$TAG" "$RUNNER_TEMP/published.txt")"
+          case "$latest" in
+            true|false) echo "latest=$latest" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::release.ts latest printed '$latest'"; exit 1 ;;
+          esac
       - name: Publish
         env:
           RELEASE_ID: ${{ steps.draft.outputs.id }}
-        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true
+          MAKE_LATEST: ${{ steps.latest.outputs.latest }}
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest="$MAKE_LATEST"

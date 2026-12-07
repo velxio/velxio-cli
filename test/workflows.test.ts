@@ -177,6 +177,13 @@ describe('C2: a release that cannot change once published', () => {
     expect(checkout.with).toMatchObject({ ref: '${{ needs.verify.outputs.sha }}', 'fetch-depth': 0 });
   });
 
+  test('make_latest is computed, never hard-coded: an older line\'s patch does not become latest', () => {
+    const run = RELEASE.jobs.publish!.steps!.map((s) => s.run ?? '').join('\n');
+    expect(run).toContain('scripts/release.ts latest "$TAG"');
+    expect(run).toMatch(/make_latest="\$MAKE_LATEST"/);
+    expect(releaseText).not.toMatch(/make_latest=(true|legacy)\b/);
+  });
+
   test('the build attests provenance and publishes the snapshot and SHA256SUMS as assets', () => {
     const build = RELEASE.jobs.build!;
     expect(build.permissions).toMatchObject({ 'id-token': 'write', attestations: 'write' });

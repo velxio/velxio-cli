@@ -9,6 +9,7 @@
  *   bun scripts/release.ts manifest <dir>                   name, size and sha256 of every file of <dir>, as JSON
  *   bun scripts/release.ts check-assets <manifest> <release.json>
  *                                                           the draft holds exactly the built files, byte for byte
+ *   bun scripts/release.ts latest <tag> <published-tags>    "true" when <tag> is the highest of the published tags, else "false"
  *
  * Exit 0 when the check passes, 1 when it does not (with the reason on
  * stderr), 2 on a usage error.
@@ -175,6 +176,31 @@ export const gitRepo: RepoView = {
   },
 };
 
+function semver(tag: string): [number, number, number] | null {
+  const m = TAG_RE.exec(tag);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/**
+ * The value of make_latest when <tag> is published: true only when no
+ * published release has a higher version. A patch of an older line (0.2.5
+ * after 0.3.0) must not become the release install.sh and install.ps1 pick
+ * as "latest". Tags that are not vX.Y.Z are ignored.
+ */
+export function makeLatest(tag: string, published: string[]): boolean {
+  const mine = semver(tag);
+  if (!mine) throw new CheckFailed(`${JSON.stringify(tag)} is not a release tag (vMAJOR.MINOR.PATCH)`);
+  for (const other of published) {
+    const v = semver(other.trim());
+    if (!v) continue;
+    for (let i = 0; i < 3; i++) {
+      if (v[i]! > mine[i]!) return false;
+      if (v[i]! < mine[i]!) break;
+    }
+  }
+  return true;
+}
+
 export interface ManifestEntry {
   name: string;
   size: number;
@@ -232,7 +258,7 @@ function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   const usage = () => {
     process.stderr.write(
-      'usage: release.ts resolve | check-tag <tag> | notes <tag> <SHA256SUMS> | manifest <dir> | check-assets <manifest.json> <release.json> <tag>\n',
+      'usage: release.ts resolve | check-tag <tag> | notes <tag> <SHA256SUMS> | manifest <dir> | check-assets <manifest.json> <release.json> <tag> | latest <tag> <published-tags>\n',
     );
     return 2;
   };
@@ -252,6 +278,11 @@ function main(argv: string[]): number {
         fs.appendFileSync(outputFile, lines);
         if (!r.publish) process.stdout.write(`::notice::dry run of ${r.sha} as ${r.tag}: no draft, nothing published\n`);
         process.stdout.write(lines);
+        return 0;
+      }
+      case 'latest': {
+        if (rest.length !== 2) return usage();
+        process.stdout.write(`${makeLatest(rest[0]!, read(rest[1]!).split(/\r?\n/).filter(Boolean))}\n`);
         return 0;
       }
       case 'check-tag': {

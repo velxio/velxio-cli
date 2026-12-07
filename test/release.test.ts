@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { changelogSection, checkAssets, CheckFailed, checkTag, manifest, outputLines, releaseNotes, resolveRelease, type RepoView } from '../scripts/release.ts';
+import { changelogSection, checkAssets, CheckFailed, checkTag, makeLatest, manifest, outputLines, releaseNotes, resolveRelease, type RepoView } from '../scripts/release.ts';
 
 const ROOT = path.join(import.meta.dir, '..');
 const CHANGELOG = '# Changelog\n\nintro\n\n## 0.2.4\n\nlater\n\n## 0.2.3\n\nThe fix.\n\n- one\n\n## 0.2.2\n\nolder\n';
@@ -261,5 +261,22 @@ describe('release.yml verify: the resolve step as the runner runs it', () => {
     const short = runStep({ event: 'workflow_dispatch', ref: 'refs/tags/v0.2.3', head: onMain, tag: 'v0.2.3\nv1', dryRun: true });
     expect(short.code).not.toBe(0);
     expect(short.out).toEqual({});
+  });
+});
+
+describe('release.ts latest: make_latest on publish', () => {
+  test('true only when no published release is higher', () => {
+    expect(makeLatest('v0.2.3', ['v0.2.2', 'v0.2.1', 'v0.1.0'])).toBe(true);
+    expect(makeLatest('v0.3.1', ['v0.3.0', 'v0.2.9'])).toBe(true);
+    expect(makeLatest('v0.2.5', ['v0.3.0', 'v0.2.4'])).toBe(false);
+    expect(makeLatest('v1.0.1', ['v1.1.0'])).toBe(false);
+    // Numbers, not strings: 0.10.0 is above 0.9.0.
+    expect(makeLatest('v0.10.0', ['v0.9.0'])).toBe(true);
+    expect(makeLatest('v0.9.1', ['v0.10.0'])).toBe(false);
+    expect(makeLatest('v2.0.0', ['v10.0.0'])).toBe(false);
+    // Not vX.Y.Z, ignored; no published release at all, latest.
+    expect(makeLatest('v0.2.3', ['nightly', 'v9.9.9-rc1', ''])).toBe(true);
+    expect(makeLatest('v0.2.3', [])).toBe(true);
+    expect(failure(() => makeLatest('latest', []))).toContain('is not a release tag');
   });
 });
