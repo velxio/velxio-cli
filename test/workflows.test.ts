@@ -101,3 +101,25 @@ describe('C1: no compiled binary reads .env or bunfig.toml', () => {
     expect(steps).toContain('scripts/smoke-compiled.ts --binary dist/velxio-cli');
   });
 });
+
+describe('C3: the snapshot, refreshed by pull request, checked at release', () => {
+  const SNAP = load('snapshot.yml');
+  const snapText = fs.readFileSync(path.join(WORKFLOWS, 'snapshot.yml'), 'utf8');
+
+  test('weekly and by hand', () => {
+    const schedule = SNAP.on.schedule as Array<{ cron: string }>;
+    expect(schedule).toHaveLength(1);
+    // minute hour * * one-day-of-week: once a week.
+    expect(schedule[0]!.cron).toMatch(/^\d+ \d+ \* \* [0-6]$/);
+    expect('workflow_dispatch' in SNAP.on).toBe(true);
+  });
+
+  test('it compares, refreshes and opens a pull request, and never merges one', () => {
+    const run = Object.values(SNAP.jobs).flatMap((j) => (j.steps ?? []).map((s) => s.run ?? '')).join('\n');
+    expect(run).toContain('update-snapshot.ts --check');
+    expect(run).toContain('gh pr create');
+    expect(run).not.toMatch(/gh pr merge|--auto\b|--admin\b/);
+    expect(run).not.toMatch(/git push[^\n]*\bmain\b/);
+    expect(snapText).not.toContain('enablePullRequestAutoMerge');
+  });
+});
