@@ -13,6 +13,7 @@ const ROOT = path.join(import.meta.dir, '..');
 const WORKFLOWS = path.join(ROOT, '.github', 'workflows');
 
 interface Step {
+  id?: string;
   name?: string;
   uses?: string;
   run?: string;
@@ -25,6 +26,8 @@ interface Job {
   name?: string;
   needs?: string | string[];
   if?: string;
+  outputs?: Record<string, string>;
+  env?: Record<string, unknown>;
   'runs-on'?: string;
   environment?: string | { name: string };
   permissions?: Record<string, string> | string;
@@ -141,7 +144,37 @@ describe('C2: a release that cannot change once published', () => {
     expect(run).toContain('bun test');
     expect(run).toContain('tsc --noEmit');
     expect(run).toContain('update-snapshot.ts --check');
-    expect(run).toContain('merge-base --is-ancestor');
+    // The tag, the commit and the mode come from release.ts resolve (its
+    // tests run this very step), and the jobs read them from that step.
+    const what = RELEASE.jobs.verify!.steps!.find((s) => s.id === 'what')!;
+    expect(what.run!.trim()).toBe('bun scripts/release.ts resolve');
+    expect(RELEASE.jobs.verify!.outputs).toEqual({
+      tag: '${{ steps.what.outputs.tag }}',
+      version: '${{ steps.what.outputs.version }}',
+      sha: '${{ steps.what.outputs.sha }}',
+      publish: '${{ steps.what.outputs.publish }}',
+    });
+  });
+
+  test('drafting, attesting and publishing also need the event itself to allow it, not only verify\'s output', () => {
+    // A dry run (or an output forged through GITHUB_OUTPUT) must not reach a
+    // draft, an attestation or the release environment.
+    const guard = /github\.event_name == 'push' \|\| !inputs\.dry_run/;
+    expect(RELEASE.jobs.draft!.if).toMatch(guard);
+    expect(RELEASE.jobs.publish!.if).toMatch(guard);
+    const attest = RELEASE.jobs.build!.steps!.find((s) => (s.uses ?? '').startsWith('actions/attest-build-provenance@'))!;
+    expect(attest.if).toMatch(guard);
+  });
+
+  test('the draft is created only when the tag points at the commit that was built', () => {
+    const steps = RELEASE.jobs.draft!.steps!;
+    const check = steps.findIndex((s) => /git rev-parse --verify "refs\/tags\/\$TAG\^\{commit\}"/.test(s.run ?? '') && (s.run ?? '').includes('"$SHA"'));
+    const create = steps.findIndex((s) => (s.run ?? '').includes('gh release create'));
+    expect(check).toBeGreaterThanOrEqual(0);
+    expect(check).toBeLessThan(create);
+    expect(RELEASE.jobs.draft!.env).toMatchObject({ SHA: '${{ needs.verify.outputs.sha }}' });
+    const checkout = steps.find((s) => (s.uses ?? '').startsWith('actions/checkout@'))!;
+    expect(checkout.with).toMatchObject({ ref: '${{ needs.verify.outputs.sha }}', 'fetch-depth': 0 });
   });
 
   test('the build attests provenance and publishes the snapshot and SHA256SUMS as assets', () => {

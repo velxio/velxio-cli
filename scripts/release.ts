@@ -3,6 +3,7 @@
  * The checks .github/workflows/release.yml makes outside the build itself,
  * here so that they have tests (test/release.test.ts):
  *
+ *   bun scripts/release.ts resolve                          which tag, commit and mode this run releases (verify job; writes GITHUB_OUTPUT)
  *   bun scripts/release.ts check-tag <tag>                  the tag is vX.Y.Z, equals package.json, CHANGELOG.md has its section
  *   bun scripts/release.ts notes <tag> <SHA256SUMS>         the release notes: the CHANGELOG section plus every asset's sha256
  *   bun scripts/release.ts manifest <dir>                   name, size and sha256 of every file of <dir>, as JSON
@@ -12,6 +13,7 @@
  * Exit 0 when the check passes, 1 when it does not (with the reason on
  * stderr), 2 on a usage error.
  */
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -64,6 +66,114 @@ export function releaseNotes(tag: string, changelog: string, sums: string): stri
     '',
   ].join('\n');
 }
+
+/** What starts the run, as the runner reports it. */
+export interface RunContext {
+  /** GITHUB_EVENT_NAME */
+  event: string;
+  /** GITHUB_REF: refs/tags/vX.Y.Z on a tag push, the ref the run was started from by hand. */
+  ref: string;
+  /** inputs.tag ('' on a push). */
+  inputTag: string;
+  /** inputs.dry_run ('true' | 'false', '' on a push). */
+  dryRun: string;
+}
+
+/** The three questions `resolve` asks the checked-out repository. */
+export interface RepoView {
+  head(): string;
+  /** The commit refs/tags/<tag> points at, or null when there is no such tag. */
+  tagCommit(tag: string): string | null;
+  /** The commit is on origin/main. */
+  onMain(sha: string): boolean;
+}
+
+export interface Resolved {
+  tag: string;
+  version: string;
+  sha: string;
+  publish: boolean;
+}
+
+/**
+ * Which tag and which commit this run releases, and whether it may draft and
+ * publish. A tag push releases its tag; a run started by hand names the tag
+ * and must be started FROM it (the `release` environment deploys only v*
+ * tags); a dry run builds and smokes the commit it was started from and never
+ * drafts. A real release must be the tagged commit, on main.
+ *
+ * The tag is checked as a whole string: a typed input can hold several lines,
+ * and a line-by-line check (grep) let one through to GITHUB_OUTPUT, where its
+ * extra lines set other outputs (the sha, publish=true).
+ */
+export function resolveRelease(ctx: RunContext, repo: RepoView): Resolved {
+  let tag: string;
+  if (ctx.event === 'push') {
+    if (!ctx.ref.startsWith('refs/tags/')) throw new CheckFailed(`a push of ${JSON.stringify(ctx.ref)} is not a tag push`);
+    tag = ctx.ref.slice('refs/tags/'.length);
+  } else if (ctx.event === 'workflow_dispatch') {
+    tag = ctx.inputTag;
+  } else {
+    throw new CheckFailed(`started by ${JSON.stringify(ctx.event)}: a release starts from a tag push or by hand`);
+  }
+  if (!TAG_RE.test(tag)) throw new CheckFailed(`${JSON.stringify(tag)} is not a release tag (vMAJOR.MINOR.PATCH)`);
+  if (ctx.event === 'workflow_dispatch' && ctx.dryRun !== 'true' && ctx.dryRun !== 'false') {
+    throw new CheckFailed(`dry_run is ${JSON.stringify(ctx.dryRun)}, not true or false`);
+  }
+  const dryRun = ctx.event === 'workflow_dispatch' && ctx.dryRun === 'true';
+  const sha = repo.head();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new CheckFailed(`HEAD is ${JSON.stringify(sha)}, not a commit id`);
+  if (!dryRun) {
+    if (ctx.ref !== `refs/tags/${tag}`) {
+      throw new CheckFailed(`started from ${ctx.ref}: to release ${tag} by hand, start the workflow from the tag itself (the release environment deploys only v* tags)`);
+    }
+    const tagged = repo.tagCommit(tag);
+    if (tagged !== sha) throw new CheckFailed(`checked out ${sha} but ${tag} points at ${tagged ?? 'nothing'}`);
+    if (!repo.onMain(sha)) throw new CheckFailed(`${tag} (${sha}) is not on main; a release is cut from a reviewed commit of main`);
+  }
+  return { tag, version: tag.slice(1), sha, publish: !dryRun };
+}
+
+/**
+ * NAME=VALUE lines for GITHUB_OUTPUT. A value with anything but letters,
+ * digits, dot, dash and underscore is refused rather than written: a newline
+ * in it would add or override outputs.
+ */
+export function outputLines(values: Record<string, string>): string {
+  return Object.entries(values)
+    .map(([key, value]) => {
+      if (!/^[a-z][a-z0-9_]*$/.test(key) || !/^[0-9A-Za-z._-]+$/.test(value)) {
+        throw new CheckFailed(`refusing to write the output ${JSON.stringify(key)} = ${JSON.stringify(value)}`);
+      }
+      return `${key}=${value}\n`;
+    })
+    .join('');
+}
+
+function git(args: string[]): { code: number; out: string; err: string } {
+  const r = spawnSync('git', args, { encoding: 'utf8' });
+  if (r.error) throw r.error;
+  return { code: r.status ?? -1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
+}
+
+/** The repository in the working directory, through git. */
+export const gitRepo: RepoView = {
+  head() {
+    const r = git(['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (r.code !== 0) throw new CheckFailed(`git rev-parse HEAD: ${r.err}`);
+    return r.out;
+  },
+  tagCommit(tag) {
+    const r = git(['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
+    return r.code === 0 && r.out ? r.out : null;
+  },
+  onMain(sha) {
+    const r = git(['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main']);
+    if (r.code === 0) return true;
+    if (r.code === 1) return false;
+    throw new CheckFailed(`git merge-base --is-ancestor ${sha} origin/main: ${r.err || `exit ${r.code}`}`);
+  },
+};
 
 export interface ManifestEntry {
   name: string;
@@ -121,11 +231,29 @@ function read(file: string): string {
 function main(argv: string[]): number {
   const [cmd, ...rest] = argv;
   const usage = () => {
-    process.stderr.write('usage: release.ts check-tag <tag> | notes <tag> <SHA256SUMS> | manifest <dir> | check-assets <manifest.json> <release.json> <tag>\n');
+    process.stderr.write(
+      'usage: release.ts resolve | check-tag <tag> | notes <tag> <SHA256SUMS> | manifest <dir> | check-assets <manifest.json> <release.json> <tag>\n',
+    );
     return 2;
   };
   try {
     switch (cmd) {
+      case 'resolve': {
+        // GITHUB_EVENT_NAME and GITHUB_REF come from the runner (a workflow
+        // cannot override GITHUB_* variables); the inputs from the step's env.
+        if (rest.length !== 0) return usage();
+        const outputFile = process.env.GITHUB_OUTPUT;
+        if (!outputFile) throw new CheckFailed('GITHUB_OUTPUT is not set');
+        const r = resolveRelease(
+          { event: process.env.GITHUB_EVENT_NAME ?? '', ref: process.env.GITHUB_REF ?? '', inputTag: process.env.INPUT_TAG ?? '', dryRun: process.env.DRY_RUN ?? '' },
+          gitRepo,
+        );
+        const lines = outputLines({ tag: r.tag, version: r.version, sha: r.sha, publish: String(r.publish) });
+        fs.appendFileSync(outputFile, lines);
+        if (!r.publish) process.stdout.write(`::notice::dry run of ${r.sha} as ${r.tag}: no draft, nothing published\n`);
+        process.stdout.write(lines);
+        return 0;
+      }
       case 'check-tag': {
         if (rest.length !== 1) return usage();
         const version = checkTag(rest[0]!, read(path.join(ROOT, 'package.json')), read(path.join(ROOT, 'CHANGELOG.md')));
@@ -152,7 +280,9 @@ function main(argv: string[]): number {
     }
   } catch (err) {
     if (err instanceof CheckFailed) {
-      process.stderr.write(`release: ${err.message}\n`);
+      // A workflow command on stdout, so that the run shows it as an error.
+      if (cmd === 'resolve') process.stdout.write(`::error::${err.message}\n`);
+      else process.stderr.write(`release: ${err.message}\n`);
       return 1;
     }
     throw err;

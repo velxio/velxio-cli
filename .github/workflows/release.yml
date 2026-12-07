@@ -72,51 +72,20 @@ jobs:
           ref: ${{ (github.event_name == 'workflow_dispatch' && !inputs.dry_run) && format('refs/tags/{0}', inputs.tag) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve the tag and the commit
-        id: what
-        env:
-          EVENT: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          if [ "$EVENT" = "push" ]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="$INPUT_TAG"
-          fi
-          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::'$tag' is not a release tag (vMAJOR.MINOR.PATCH)"
-            exit 1
-          fi
-          sha="$(git rev-parse HEAD)"
-          publish=true
-          if [ "$EVENT" = "workflow_dispatch" ] && [ "$DRY_RUN" = "true" ]; then
-            publish=false
-            echo "::notice::dry run of $sha as $tag: no draft, nothing published"
-          else
-            if [ "$EVENT" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/tags/$tag" ]; then
-              echo "::error::started from $GITHUB_REF: to release $tag by hand, start the workflow from the tag itself (the release environment deploys only v* tags)"
-              exit 1
-            fi
-            tagged="$(git rev-parse "refs/tags/$tag^{commit}")"
-            if [ "$tagged" != "$sha" ]; then
-              echo "::error::checked out $sha but $tag points at $tagged"
-              exit 1
-            fi
-            if ! git merge-base --is-ancestor "$sha" origin/main; then
-              echo "::error::$tag ($sha) is not on main; a release is cut from a reviewed commit of main"
-              exit 1
-            fi
-          fi
-          {
-            echo "tag=$tag"
-            echo "version=${tag#v}"
-            echo "sha=$sha"
-            echo "publish=$publish"
-          } >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      # scripts/release.ts resolve (tested in test/release.test.ts): the tag
+      # is checked as a whole string and every output value is refused unless
+      # it is a plain token, so a tag input with several lines can never add
+      # or override an output (sha, publish). GITHUB_EVENT_NAME and GITHUB_REF
+      # come from the runner itself.
+      - name: Resolve the tag and the commit
+        id: what
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bun scripts/release.ts resolve
       - run: bun install --frozen-lockfile
       - name: The tag equals package.json and CHANGELOG.md has its section
         env:
@@ -209,7 +178,7 @@ jobs:
           bun scripts/release.ts manifest out > meta/assets.json
           bun scripts/release.ts notes "$TAG" out/SHA256SUMS > meta/notes.md
       - name: Build provenance
-        if: needs.verify.outputs.publish == 'true'
+        if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'out/velxio-cli_*'
@@ -278,18 +247,28 @@ jobs:
 
   draft:
     needs: [verify, build, smoke]
-    if: needs.verify.outputs.publish == 'true'
+    # The event itself says whether this may draft, not only verify's output.
+    if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ needs.verify.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: The tag points at the commit that was built
+        run: |
+          tagged="$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
+          if [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG points at $tagged, but this run built $SHA"
+            exit 1
+          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -320,7 +299,7 @@ jobs:
 
   publish:
     needs: [verify, smoke, draft]
-    if: needs.verify.outputs.publish == 'true'
+    if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
     runs-on: ubuntu-24.04
     # A required reviewer approves here, after the smoke of every system.
     environment: release
@@ -352,6 +331,9 @@ jobs:
             exit 1
           fi
           id="$(cat "$RUNNER_TEMP/ids.txt")"
+          case "$id" in
+            ''|*[!0-9]*) echo "::error::the draft id '$id' is not a number"; exit 1 ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$RUNNER_TEMP/release.json"
           bun scripts/release.ts check-assets meta/assets.json "$RUNNER_TEMP/release.json" "$TAG"
           echo "id=$id" >> "$GITHUB_OUTPUT"
