@@ -98,12 +98,21 @@ describe('C1: no compiled binary reads .env or bunfig.toml', () => {
     expect(missing).toEqual([]);
   });
 
-  test('nothing turns the autoload back on', () => {
-    for (const f of workflowFiles()) {
-      const text = fs.readFileSync(path.join(WORKFLOWS, f), 'utf8');
-      expect(text).not.toMatch(/(?<!no-)compile-autoload-(dotenv|bunfig)/);
+  test('nothing turns any autoload on: workflows, package.json, scripts/', () => {
+    // Any positive --compile-autoload-* flag, not only the two that default
+    // to on: Bun 1.4.2 also has --compile-autoload-tsconfig and
+    // --compile-autoload-package-json (runtime file reads, off by default).
+    const positive = /(?<!no-)compile-autoload-[a-z-]+/;
+    const files = [
+      ...workflowFiles().map((f) => path.join(WORKFLOWS, f)),
+      path.join(ROOT, 'package.json'),
+      ...fs.readdirSync(path.join(ROOT, 'scripts')).map((f) => path.join(ROOT, 'scripts', f)),
+    ];
+    expect(files.some((f) => f.includes(`${path.sep}scripts${path.sep}`))).toBe(true);
+    for (const file of files) {
+      const hit = fs.readFileSync(file, 'utf8').match(positive)?.[0] ?? null;
+      expect({ file: path.relative(ROOT, file), hit }).toEqual({ file: path.relative(ROOT, file), hit: null });
     }
-    expect(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).not.toMatch(/(?<!no-)compile-autoload-(dotenv|bunfig)/);
   });
 
   test('ci.yml smokes the binary it compiled, autoload checks included', () => {
