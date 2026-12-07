@@ -136,6 +136,17 @@ describe('update-snapshot.ts --check (the release gate and the weekly refresh)',
     }
   });
 
+  test('a source that cannot be read is exit 2 too, whatever the error', async () => {
+    const r = rig({});
+    try {
+      const res = await runScript(['--check', path.join(os.tmpdir(), 'velxio-no-such-capabilities.json'), '--snapshot', r.file]);
+      expect(res.code).toBe(2);
+      expect(res.stderr).toContain('velxio-no-such-capabilities.json');
+    } finally {
+      r.done();
+    }
+  });
+
   test('a refresh writes the live table, keeps parts, and then checks as the same', async () => {
     const committed = readJson(SNAPSHOT);
     const live = liveFrom(committed);

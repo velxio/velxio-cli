@@ -275,9 +275,13 @@ async function checkInstaller(downloadDir: string, tag: string, expected: string
       HOME: path.join(dir, 'home'),
     });
     fs.mkdirSync(env.HOME!, { recursive: true });
+    // Resolved here, with the runner's PATH: the child's environment is a
+    // copy, and Windows spells the variable Path.
+    const shell = IS_WINDOWS ? Bun.which('pwsh') : Bun.which('sh');
+    if (!shell) return [`installer: ${IS_WINDOWS ? 'pwsh' : 'sh'} is not on PATH`];
     const cmd = IS_WINDOWS
-      ? ['pwsh', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO, 'install.ps1')]
-      : ['sh', path.join(REPO, 'install.sh')];
+      ? [shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(REPO, 'install.ps1')]
+      : [shell, path.join(REPO, 'install.sh')];
     const r = await spawn(cmd, dir, env, 120_000);
     if (r.code !== 0) {
       failures.push(`installer: ${path.basename(cmd.at(-1)!)} failed\n${show(r)}`);

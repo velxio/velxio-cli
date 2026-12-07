@@ -23,9 +23,10 @@ name: release
 # same tag. Every job builds or checks the one commit `verify` resolved.
 #
 # Triggers: a v* tag (only admins can create one, a ruleset on the
-# repository), or by hand for an existing tag (allow_stale_snapshot is the
-# emergency override of the snapshot gate), or as a dry run of the
-# dispatched branch that stops after the smoke.
+# repository); or by hand, started FROM the tag ("Use workflow from: Tags:
+# vX.Y.Z"), to retry it, with allow_stale_snapshot as the emergency override
+# of the snapshot gate (the `release` environment only deploys v* tags);
+# or by hand as a dry run of a branch, which stops after the smoke.
 #
 # Signing (Windows SmartScreen, macOS notarization) is not wired.
 
@@ -35,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag, vX.Y.Z (it must exist, unless dry_run)'
+        description: 'Release tag, vX.Y.Z. Start the workflow from that tag, unless dry_run'
         required: true
         type: string
       allow_stale_snapshot:
@@ -93,6 +94,10 @@ jobs:
             publish=false
             echo "::notice::dry run of $sha as $tag: no draft, nothing published"
           else
+            if [ "$EVENT" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/tags/$tag" ]; then
+              echo "::error::started from $GITHUB_REF: to release $tag by hand, start the workflow from the tag itself (the release environment deploys only v* tags)"
+              exit 1
+            fi
             tagged="$(git rev-parse "refs/tags/$tag^{commit}")"
             if [ "$tagged" != "$sha" ]; then
               echo "::error::checked out $sha but $tag points at $tagged"
@@ -139,7 +144,11 @@ jobs:
             echo "::warning::releasing with a board snapshot that differs from $CAPABILITIES_URL or could not be compared (allow_stale_snapshot)"
             exit 0
           fi
-          echo "::error::src/capabilities/snapshot.json differs from $CAPABILITIES_URL (exit $rc). Merge the snapshot pull request (or run: bun run snapshot) and tag the next patch; allow_stale_snapshot is for emergencies"
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::src/capabilities/snapshot.json differs from $CAPABILITIES_URL. Merge the snapshot pull request (or run: bun run snapshot) and tag the next patch; allow_stale_snapshot is for emergencies"
+          else
+            echo "::error::could not compare src/capabilities/snapshot.json with $CAPABILITIES_URL (exit $rc); allow_stale_snapshot is for emergencies"
+          fi
           exit 1
       - name: No published release exists for the tag
         if: steps.what.outputs.publish == 'true'

@@ -58,7 +58,11 @@ async function load(from: string): Promise<Doc> {
     if (!res.ok) fail(`${from} answered ${res.status}`);
     text = await res.text();
   } else {
-    text = fs.readFileSync(from, 'utf8');
+    try {
+      text = fs.readFileSync(from, 'utf8');
+    } catch (err) {
+      fail(`${from}: ${(err as Error).message}`);
+    }
   }
   let doc: unknown;
   try {
@@ -206,4 +210,11 @@ async function main(): Promise<void> {
   process.stdout.write(`wrote ${path.relative(process.cwd(), snapshotFile) || snapshotFile}: ${(doc.boards as unknown[]).length} boards from ${label ?? from}\n`);
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  // Anything unexpected is "cannot tell" (2), never "differs" (1).
+  try {
+    await main();
+  } catch (err) {
+    fail(`unexpected error: ${(err as Error).stack ?? String(err)}`);
+  }
+}
