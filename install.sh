@@ -53,7 +53,10 @@ fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
 
 ASSET="velxio-cli_${VERSION}_${OS}_${ARCH}"
-BASE="https://github.com/$REPO/releases/download/$VERSION"
+# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/$REPO/releases/download:
+# the release smoke installs the assets it is about to publish from a
+# loopback server. SHA256SUMS comes from the same place as the binary.
+BASE="${VELXIO_CLI_DOWNLOAD_BASE:-https://github.com/$REPO/releases/download}/$VERSION"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

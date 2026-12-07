@@ -186,8 +186,15 @@ CLI warns about `gdbServerPort`, `rfc2217ServerPort`, `vcdFile` and
 bun install
 bun test
 bun run tsc --noEmit
-bun build --compile --target=bun-linux-x64 ./src/cli.ts --outfile dist/velxio-cli
+bun run build      # bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig ...
+bun scripts/smoke-compiled.ts --binary dist/velxio-cli --expect-version "$(bun -e 'process.stdout.write(require("./package.json").version)')"
 ```
+
+Every `bun build --compile` line carries `--no-compile-autoload-dotenv
+--no-compile-autoload-bunfig`: without them the binary reads `.env` and
+`bunfig.toml` from the directory it is started in (0.2.2 and earlier did).
+`test/workflows.test.ts` fails if a compile line lacks them, and
+`scripts/smoke-compiled.ts` checks the built binary itself.
 
 The board list `lint` checks against is `src/capabilities/snapshot.json`, a
 copy of the server's `GET /api/pro/ci/capabilities`:
@@ -199,13 +206,24 @@ bun run snapshot https://velxio.example.com/api/pro/ci/capabilities   # another 
 
 A board kind the snapshot does not list is an error while the snapshot is
 younger than 30 days; after that the CLI sends it with its firmware
-unconverted and the server decides.
+unconverted and the server decides. `bun run snapshot --check` compares the
+snapshot with the live document without writing it. Every Monday
+`.github/workflows/snapshot.yml` does that and, when they differ, opens a
+pull request that refreshes it; a person merges it.
 
-Releases: push a `v*` tag; `.github/workflows/release.yml` builds
-Linux/macOS/Windows binaries with `bun build --compile`, zips them as
-`velxio-cli_v<ver>_<OS>_<arch>.zip`, writes `SHA256SUMS` and attaches
-everything to the GitHub release. `install.sh` / `install.ps1` download and
-verify exactly those assets.
+Releases: bump `package.json` and add a `## <version>` section to
+`CHANGELOG.md` in a pull request; once it is on `main`, an admin pushes the
+`v<version>` tag. `.github/workflows/release.yml` then checks the tag
+against `package.json`, runs the tests, refuses a board snapshot that
+differs from the live document, builds the five binaries (bare and zipped
+as `velxio-cli_v<ver>_<OS>_<arch>`, plus `SHA256SUMS` and
+`capabilities-snapshot.json`, with build provenance attestations), starts
+each one on its own system (Linux x64 and arm64, macOS arm64 and x64,
+Windows x64) against a loopback stub, and creates a draft release. It is
+published after a reviewer approves the `release` environment. A published
+release is never rebuilt or re-uploaded: a broken one is fixed by the next
+patch version. `install.sh` / `install.ps1` download and verify exactly
+those assets.
 
 ## License
 

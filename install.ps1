@@ -21,7 +21,11 @@ if (-not $Version) {
 if (-not $Version.StartsWith('v')) { $Version = "v$Version" }
 
 $Asset = "velxio-cli_${Version}_Windows_64bit.zip"
-$Base = "https://github.com/$Repo/releases/download/$Version"
+# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/<repo>/releases/download:
+# the release smoke installs the assets it is about to publish from a
+# loopback server. SHA256SUMS comes from the same place as the zip.
+$DownloadBase = if ($env:VELXIO_CLI_DOWNLOAD_BASE) { $env:VELXIO_CLI_DOWNLOAD_BASE } else { "https://github.com/$Repo/releases/download" }
+$Base = "$DownloadBase/$Version"
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("velxio-cli-" + [System.Guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 

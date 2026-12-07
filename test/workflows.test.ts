@@ -46,6 +46,10 @@ function load(file: string): Workflow {
   return parseYaml(fs.readFileSync(path.join(WORKFLOWS, file), 'utf8')) as Workflow;
 }
 
+function needsOf(job: Job): string[] {
+  return job.needs === undefined ? [] : Array.isArray(job.needs) ? job.needs : [job.needs];
+}
+
 /** The shell commands of a script, one per entry, with `\` continuations joined and comments dropped. */
 function commands(script: string): string[] {
   return script
@@ -77,6 +81,9 @@ function compileCommands(): Array<{ where: string; command: string }> {
   return found;
 }
 
+const RELEASE = load('release.yml');
+const releaseText = fs.readFileSync(path.join(WORKFLOWS, 'release.yml'), 'utf8');
+
 describe('C1: no compiled binary reads .env or bunfig.toml', () => {
   test('every compile command carries --no-compile-autoload-dotenv and --no-compile-autoload-bunfig', () => {
     const found = compileCommands();
@@ -102,6 +109,110 @@ describe('C1: no compiled binary reads .env or bunfig.toml', () => {
   });
 });
 
+describe('C2: a release that cannot change once published', () => {
+  test('no workflow overwrites an asset or swallows a failure', () => {
+    for (const f of workflowFiles()) {
+      const text = fs.readFileSync(path.join(WORKFLOWS, f), 'utf8');
+      expect({ f, clobber: text.includes('--clobber') }).toEqual({ f, clobber: false });
+      expect({ f, swallowed: /\|\|\s*true\b/.test(text) }).toEqual({ f, swallowed: false });
+      expect({ f, continueOnError: /continue-on-error:\s*true/.test(text) }).toEqual({ f, continueOnError: false });
+    }
+  });
+
+  test('a v* tag starts it; by hand only with a tag, an override and a dry run', () => {
+    expect(RELEASE.on.push).toEqual({ tags: ['v*'] });
+    const inputs = (RELEASE.on.workflow_dispatch as { inputs: Record<string, { type?: string; default?: unknown }> }).inputs;
+    expect(Object.keys(inputs).sort()).toEqual(['allow_stale_snapshot', 'dry_run', 'tag']);
+    expect(inputs.allow_stale_snapshot!.default).toBe(false);
+    expect(inputs.dry_run!.default).toBe(false);
+  });
+
+  test('verify, build, smoke, draft, publish, in that order', () => {
+    expect(Object.keys(RELEASE.jobs)).toEqual(['verify', 'build', 'smoke', 'draft', 'publish']);
+    expect(needsOf(RELEASE.jobs.build!)).toContain('verify');
+    expect(needsOf(RELEASE.jobs.smoke!)).toContain('build');
+    expect(needsOf(RELEASE.jobs.draft!)).toContain('smoke');
+    expect(needsOf(RELEASE.jobs.publish!)).toEqual(expect.arrayContaining(['smoke', 'draft']));
+  });
+
+  test('verify checks the tag against package.json, runs the tests and the snapshot gate', () => {
+    const run = RELEASE.jobs.verify!.steps!.map((s) => s.run ?? '').join('\n');
+    expect(run).toContain('scripts/release.ts check-tag');
+    expect(run).toContain('bun test');
+    expect(run).toContain('tsc --noEmit');
+    expect(run).toContain('update-snapshot.ts --check');
+    expect(run).toContain('merge-base --is-ancestor');
+  });
+
+  test('the build attests provenance and publishes the snapshot and SHA256SUMS as assets', () => {
+    const build = RELEASE.jobs.build!;
+    expect(build.permissions).toMatchObject({ 'id-token': 'write', attestations: 'write' });
+    expect(build.steps!.some((s) => (s.uses ?? '').startsWith('actions/attest-build-provenance@'))).toBe(true);
+    const run = build.steps!.map((s) => s.run ?? '').join('\n');
+    expect(run).toContain('out/capabilities-snapshot.json');
+    expect(run).toContain('SHA256SUMS');
+    for (const target of ['bun-linux-x64', 'bun-linux-arm64', 'bun-darwin-x64', 'bun-darwin-arm64', 'bun-windows-x64']) expect(run).toContain(target);
+  });
+
+  test('the smoke starts every published binary on its own system', () => {
+    const legs = RELEASE.jobs.smoke!.strategy!.matrix!.include!;
+    expect(legs.map((l) => l.asset).sort()).toEqual(['Linux_64bit', 'Linux_ARM64', 'Windows_64bit', 'macOS_64bit', 'macOS_ARM64']);
+    const runner = Object.fromEntries(legs.map((l) => [l.asset, l.runner]));
+    expect(runner.Linux_64bit).toMatch(/^ubuntu-/);
+    expect(runner.Linux_ARM64).toMatch(/^ubuntu-.*-arm$/);
+    expect(runner.macOS_ARM64).toMatch(/^macos-\d+$/);
+    expect(runner.macOS_64bit).toMatch(/^macos-.*intel$/);
+    expect(runner.Windows_64bit).toMatch(/^windows-/);
+    const run = RELEASE.jobs.smoke!.steps!.map((s) => s.run ?? '').join('\n');
+    expect(run).toContain('scripts/smoke-compiled.ts');
+    expect(run).toContain('--download-dir');
+  });
+
+  test('only a draft is created; publishing happens once, behind the release environment', () => {
+    const draftRun = RELEASE.jobs.draft!.steps!.map((s) => s.run ?? '').join('\n');
+    expect(draftRun).toMatch(/gh release create "\$TAG" --draft/);
+    const publish = RELEASE.jobs.publish!;
+    const env = typeof publish.environment === 'string' ? publish.environment : publish.environment?.name;
+    expect(env).toBe('release');
+    // The draft flag goes off in exactly one place, and it is the protected job.
+    const flips = Object.entries(RELEASE.jobs).filter(([, j]) => (j.steps ?? []).some((s) => /draft=false|--draft=false/.test(s.run ?? '')));
+    expect(flips.map(([id]) => id)).toEqual(['publish']);
+    expect(releaseText).not.toMatch(/gh release (upload|edit|delete)\b/);
+  });
+
+  test('write access only where it is needed, and the workflow token default is read', () => {
+    expect(RELEASE.permissions).toEqual({ contents: 'read' });
+    const writers = Object.entries(RELEASE.jobs).filter(([, j]) => typeof j.permissions === 'object' && j.permissions.contents === 'write').map(([id]) => id);
+    expect(writers.sort()).toEqual(['draft', 'publish']);
+  });
+});
+
+describe('every workflow', () => {
+  test('actions are pinned to a full commit sha', () => {
+    for (const f of workflowFiles()) {
+      for (const job of Object.values(load(f).jobs)) {
+        for (const step of job.steps ?? []) {
+          if (step.uses) expect({ f, uses: step.uses, pinned: /@[0-9a-f]{40}$/.test(step.uses) }).toEqual({ f, uses: step.uses, pinned: true });
+        }
+      }
+    }
+  });
+
+  test('no input or event text is pasted into a shell script', () => {
+    for (const f of workflowFiles()) {
+      for (const job of Object.values(load(f).jobs)) {
+        for (const step of job.steps ?? []) {
+          expect({ f, step: step.name ?? step.run?.slice(0, 40), bad: /\$\{\{\s*(inputs|github\.event|github\.head_ref)/.test(step.run ?? '') }).toEqual({
+            f,
+            step: step.name ?? step.run?.slice(0, 40),
+            bad: false,
+          });
+        }
+      }
+    }
+  });
+});
+
 describe('C3: the snapshot, refreshed by pull request, checked at release', () => {
   const SNAP = load('snapshot.yml');
   const snapText = fs.readFileSync(path.join(WORKFLOWS, 'snapshot.yml'), 'utf8');
@@ -121,5 +232,11 @@ describe('C3: the snapshot, refreshed by pull request, checked at release', () =
     expect(run).not.toMatch(/gh pr merge|--auto\b|--admin\b/);
     expect(run).not.toMatch(/git push[^\n]*\bmain\b/);
     expect(snapText).not.toContain('enablePullRequestAutoMerge');
+  });
+
+  test('the release gate fails on a different snapshot unless the emergency input says otherwise', () => {
+    const gate = RELEASE.jobs.verify!.steps!.find((s) => (s.run ?? '').includes('update-snapshot.ts --check'))!;
+    expect(gate.env).toMatchObject({ ALLOW_STALE: '${{ inputs.allow_stale_snapshot }}', CAPABILITIES_URL: '${{ vars.VELXIO_CAPABILITIES_URL }}' });
+    expect(gate.run).toContain('exit 1');
   });
 });

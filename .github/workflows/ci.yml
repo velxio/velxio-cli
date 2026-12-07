@@ -4,13 +4,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  # snapshot.yml starts this on its branch: a pull request opened with the
+  # workflow token starts no workflow by itself, and `test` is a required check.
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.2'
       - run: bun install --frozen-lockfile
@@ -23,4 +31,4 @@ jobs:
           bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
             --target=bun-linux-x64 ./src/cli.ts --outfile dist/velxio-cli
           version="$(bun -e 'process.stdout.write(require("./package.json").version)')"
-          bun scripts/smoke-compiled.ts --binary dist/velxio-cli --expect-version "$version"
+          bun scripts/smoke-compiled.ts --binary dist/velxio-cli --expect-version "$version" --stage-installer
