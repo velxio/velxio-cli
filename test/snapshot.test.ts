@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { canonicalJson, contentHash, revisionOf } from '../src/capabilities/revision.ts';
+import { canonicalJson, contentHash, revisionOf, tableHash } from '../src/capabilities/revision.ts';
 import { fakeServer } from './helpers/fakeServer.ts';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -72,6 +72,36 @@ describe('canonical JSON and the revision', () => {
     // The revision covers the board table only; the content hash covers more.
     expect(revisionOf({ ...vector, min_cli_version: '0.2.3' })).toBe(revisionOf(vector));
   });
+
+  test('the gate hash covers the table the binary reads offline, and nothing it never reads', () => {
+    const vector = readJson(VECTOR);
+    const base = tableHash(vector);
+    // Never read from the snapshot: the CLI floor, the reject codes, the
+    // protocol and document versions, a block the server may add (CS3).
+    for (const extra of [
+      { min_cli_version: '0.2.3' },
+      { reject_exit_codes: { something_new: 2 } },
+      { protocol: 2 },
+      { version: 2 },
+      { cli: { latest: '0.2.3', notes_url: 'https://example.invalid/notes' } },
+      { generated_at: 'x', source: 'y', parts: ['led'], revision: 'abc' },
+    ]) {
+      expect({ extra, same: tableHash({ ...vector, ...extra }) === base }).toEqual({ extra, same: true });
+    }
+    // What lint, init and boards --offline read, plus the rest of the revision.
+    const boards = vector.boards.map((b, i) => (i === 0 ? { ...b, status: 'planned' } : b));
+    for (const changed of [
+      { boards },
+      { formats: ['hex'] },
+      { steps: ['delay'] },
+      { limits: { max_steps: 1 } },
+      { unsupported_wokwi_types: { 'wokwi-new-board': '' } },
+    ]) {
+      expect({ changed, same: tableHash({ ...vector, ...changed }) === base }).toEqual({ changed, same: false });
+    }
+    const shuffled = Object.fromEntries(Object.entries(vector).reverse());
+    expect(tableHash(shuffled)).toBe(base);
+  });
 });
 
 describe('update-snapshot.ts --check (the release gate and the weekly refresh)', () => {
@@ -119,6 +149,38 @@ describe('update-snapshot.ts --check (the release gate and the weekly refresh)',
       const res = await runScript(['--check', r.url, '--snapshot', r.file]);
       expect(res.code).toBe(1);
       expect(res.stdout).toContain('changed  arduino-uno (ready -> planned): status, supported_in');
+      expect(res.stdout).toContain('key      unsupported_wokwi_types');
+    } finally {
+      r.done();
+    }
+  });
+
+  test('a raised CLI floor alone is "same" (exit 0): it does not block a release, and it is named', async () => {
+    const committed = readJson(SNAPSHOT);
+    const live = liveFrom(committed);
+    live.min_cli_version = '9.9.9';
+    live.reject_exit_codes = { ...(live.reject_exit_codes as object), something_new: 2 };
+    const r = rig(live);
+    try {
+      const res = await runScript(['--check', r.url, '--snapshot', r.file]);
+      expect(res.stderr).toBe('');
+      expect(res.code).toBe(0);
+      expect(res.stdout).toStartWith('same: ');
+      expect(res.stdout).toContain('also     min_cli_version (not compared');
+      expect(res.stdout).toContain('also     reject_exit_codes (not compared');
+    } finally {
+      r.done();
+    }
+  });
+
+  test('only the Wokwi suggestions changed: exit 1, it is part of the table', async () => {
+    const committed = readJson(SNAPSHOT);
+    const live = liveFrom(committed);
+    live.unsupported_wokwi_types = { ...(live.unsupported_wokwi_types as object), 'wokwi-new-board': '' };
+    const r = rig(live);
+    try {
+      const res = await runScript(['--check', r.url, '--snapshot', r.file]);
+      expect(res.code).toBe(1);
       expect(res.stdout).toContain('key      unsupported_wokwi_types');
     } finally {
       r.done();

@@ -16,10 +16,13 @@
  * --check writes nothing. It compares the snapshot with the live document
  * and exits 0 when they describe the same table, 1 when they differ (with
  * the boards added, removed and changed), 2 when it cannot tell. The
- * comparison is a hash of the canonical JSON of every key the server writes
- * (src/capabilities/revision.ts, contentHash): the live document has no
- * `revision` field yet (plan item CS3 adds it), and key order or whitespace
- * must not count as a change. The release refuses to ship a snapshot that
+ * comparison is a hash of the canonical JSON of the board table the binary
+ * reads offline: boards, formats, steps, limits and unsupported_wokwi_types
+ * (src/capabilities/revision.ts, tableHash). Other keys that differ, such as
+ * min_cli_version, are listed but do not count: the binary never reads them
+ * from the snapshot. Key order or whitespace never counts. The live document
+ * has no `revision` field yet (plan item CS3 adds it); the hash covers every
+ * key the revision does. The release refuses to ship a snapshot that
  * differs (.github/workflows/release.yml); the weekly snapshot workflow opens
  * a pull request when it does.
  *
@@ -33,7 +36,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { contentHash, revisionOf } from '../src/capabilities/revision.ts';
+import { revisionOf, TABLE_KEYS, tableHash } from '../src/capabilities/revision.ts';
 
 const DEFAULT_URL = 'https://velxio.dev/api/pro/ci/capabilities';
 const DEFAULT_SNAPSHOT = path.join(import.meta.dir, '..', 'src', 'capabilities', 'snapshot.json');
@@ -130,7 +133,8 @@ export function describeDifference(snapshot: Doc, live: Doc): string[] {
   if (!same(order(snapshot), order(live))) lines.push('reordered boards');
   const skip = new Set(['boards', 'generated_at', 'source', 'parts', 'revision']);
   for (const key of [...new Set([...Object.keys(snapshot), ...Object.keys(live)])].sort()) {
-    if (!skip.has(key) && !same(snapshot[key], live[key])) lines.push(`key      ${key}`);
+    if (skip.has(key) || same(snapshot[key], live[key])) continue;
+    lines.push((TABLE_KEYS as readonly string[]).includes(key) ? `key      ${key}` : `also     ${key} (not compared: the binary does not read it from the snapshot)`);
   }
   return lines;
 }
@@ -175,15 +179,16 @@ async function main(): Promise<void> {
   }
 
   if (checkOnly) {
-    const mine = contentHash(current);
-    const theirs = contentHash(doc);
+    const mine = tableHash(current);
+    const theirs = tableHash(doc);
     const where = path.relative(process.cwd(), snapshotFile) || snapshotFile;
     if (mine === theirs) {
-      process.stdout.write(`same: ${where} matches ${from} (content ${mine.slice(0, 12)}, revision ${revisionOf(doc)}, ${readyCount(doc)})\n`);
+      process.stdout.write(`same: ${where} matches ${from} (table ${mine.slice(0, 12)}, revision ${revisionOf(doc)}, ${readyCount(doc)})\n`);
+      for (const line of describeDifference(current, doc)) process.stdout.write(`  ${line}\n`);
       process.exit(0);
     }
-    process.stdout.write(`differs: ${where} (content ${mine.slice(0, 12)}, revision ${revisionOf(current)}, ${readyCount(current)}, taken ${String(current.generated_at)})\n`);
-    process.stdout.write(`         ${from} (content ${theirs.slice(0, 12)}, revision ${revisionOf(doc)}, ${readyCount(doc)})\n`);
+    process.stdout.write(`differs: ${where} (table ${mine.slice(0, 12)}, revision ${revisionOf(current)}, ${readyCount(current)}, taken ${String(current.generated_at)})\n`);
+    process.stdout.write(`         ${from} (table ${theirs.slice(0, 12)}, revision ${revisionOf(doc)}, ${readyCount(doc)})\n`);
     for (const line of describeDifference(current, doc)) process.stdout.write(`  ${line}\n`);
     process.exit(1);
   }
