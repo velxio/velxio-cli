@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-24T02:14:08Z",
+  "generated_at": "2026-12-07T18:07:24Z",
   "source": "https://velxio.dev/api/pro/ci/capabilities",
   "version": 1,
   "protocol": 1,
@@ -60,6 +60,10 @@
     {"kind":"microbit-v2-micro-mate","label":"micro:bit V2 on micro:Mate","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
     {"kind":"microbit-v2-robotics-io-extender","label":"micro:bit V2 on Robotics & Power IO Extender","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
     {"kind":"microbit-v2-io-box","label":"micro:bit V2 on micro:IO-BOX","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
+    {"kind":"microbit-v2-maqueen-plus-v2","label":"micro:bit V2 on Maqueen Plus V2","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
+    {"kind":"microbit-v2-maqueen-plus-v3","label":"micro:bit V2 on Maqueen Plus V3","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
+    {"kind":"microbit-v2-boson","label":"micro:bit V2 on Boson board","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
+    {"kind":"microbit-v2-building-block","label":"micro:bit V2 on Building Block board","family":"xiao-arm","engine":"nrf52833js","wokwi_types":[],"formats":["hex"],"status":"ready","clock":"sim","supported_in":null,"warnings":[]},
     {"kind":"stm32-bluepill","label":"STM32 Blue Pill","family":"stm32","engine":"qemu","wokwi_types":["board-stm32-bluepill"],"formats":[],"status":"planned","clock":"none","supported_in":"phase-4","warnings":[]},
     {"kind":"stm32-blackpill","label":"STM32 Black Pill","family":"stm32","engine":"qemu","wokwi_types":["board-stm32-blackpill"],"formats":[],"status":"planned","clock":"none","supported_in":"phase-4","warnings":[]}
   ],
