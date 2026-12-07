@@ -220,10 +220,18 @@ as `velxio-cli_v<ver>_<OS>_<arch>`, plus `SHA256SUMS` and
 `capabilities-snapshot.json`, with build provenance attestations), starts
 each one on its own system (Linux x64 and arm64, macOS arm64 and x64,
 Windows x64) against a loopback stub, and creates a draft release. It is
-published after a reviewer approves the `release` environment. A published
+published after a reviewer approves the `release` environment, and marked
+latest only when no published release has a higher version. A published
 release is never rebuilt or re-uploaded: a broken one is fixed by the next
 patch version. `install.sh` / `install.ps1` download and verify exactly
 those assets.
+
+The tags up to `v0.2.2` carry the old one-job workflow, which rebuilds the
+binaries and uploads them over the published assets (`--clobber`, no
+approval). Never press "Re-run" on one of their runs, and never start the
+release workflow from one of those tags. Release immutability (Settings >
+General > Releases) protects only releases published after it is turned on,
+so it does not cover them.
 
 ## License
 
