@@ -19,12 +19,24 @@ if (-not $Version) {
   $Version = ($latest.Content | ConvertFrom-Json).tag_name
 }
 if (-not $Version.StartsWith('v')) { $Version = "v$Version" }
+# Digits and dots only: the version is part of the download URL, and a "/"
+# or ".." in it would point the download, SHA256SUMS included, elsewhere.
+if ($Version -cnotmatch '\Av[0-9][0-9.]*\z') { throw "install.ps1: the version must look like v1.2.3 (VELXIO_CLI_VERSION or the latest release)" }
 
 $Asset = "velxio-cli_${Version}_Windows_64bit.zip"
-# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/<repo>/releases/download:
-# the release smoke installs the assets it is about to publish from a
-# loopback server. SHA256SUMS comes from the same place as the zip.
-$DownloadBase = if ($env:VELXIO_CLI_DOWNLOAD_BASE) { $env:VELXIO_CLI_DOWNLOAD_BASE } else { "https://github.com/$Repo/releases/download" }
+# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/<repo>/releases/download,
+# for the release smoke only: it installs the assets it is about to publish
+# from a loopback server. SHA256SUMS comes from the same place as the zip, so
+# the checksum proves nothing about a base someone else chose: anything but
+# http://127.0.0.1:<port>[/<path>] is refused (scripts/smoke-compiled.ts and
+# test/install.test.ts check that).
+$DownloadBase = "https://github.com/$Repo/releases/download"
+if ($env:VELXIO_CLI_DOWNLOAD_BASE) {
+  if ($env:VELXIO_CLI_DOWNLOAD_BASE -cnotmatch '\Ahttp://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._~/-]*)?\z') {
+    throw 'install.ps1: VELXIO_CLI_DOWNLOAD_BASE is only for the release smoke and must be http://127.0.0.1:<port>/<path>; unset it to install from GitHub'
+  }
+  $DownloadBase = $env:VELXIO_CLI_DOWNLOAD_BASE
+}
 $Base = "$DownloadBase/$Version"
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("velxio-cli-" + [System.Guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Path $Tmp | Out-Null

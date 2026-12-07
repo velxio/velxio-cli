@@ -292,6 +292,17 @@ async function checkInstaller(downloadDir: string, tag: string, expected: string
     }
     const downloads = stub.requests.filter((q) => q.path.startsWith('/download/'));
     if (!downloads.some((q) => q.path.endsWith('/SHA256SUMS'))) failures.push('installer: SHA256SUMS was never fetched');
+
+    // A base that only looks like loopback (127.0.0.1:<port> as the user
+    // part, the host after the @) must be refused before any download: the
+    // installer takes SHA256SUMS from the same base as the binary.
+    const before = stub.requests.length;
+    const port = new URL(stub.url).port;
+    const hostile = await spawn(cmd, dir, { ...env, VELXIO_CLI_DOWNLOAD_BASE: `http://127.0.0.1:${port}@127.0.0.1:${port}/download`, VELXIO_CLI_BIN_DIR: path.join(dir, 'bin-hostile') }, 120_000);
+    const fetched = stub.requests.slice(before).map((q) => q.path);
+    if (hostile.code === 0 || !`${hostile.stdout}${hostile.stderr}`.includes('VELXIO_CLI_DOWNLOAD_BASE is only for the release smoke') || fetched.length) {
+      failures.push(`installer: a download base that is not loopback was not refused (fetched: ${fetched.join(', ') || 'nothing'})\n${show(hostile)}`);
+    }
   } finally {
     stub.stop();
     fs.rmSync(dir, { recursive: true, force: true });

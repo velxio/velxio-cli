@@ -51,12 +51,36 @@ if [ -z "$VERSION" ]; then
   [ -n "$VERSION" ] || die "cannot resolve the latest release"
 fi
 case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
+# Digits and dots only: the version is part of the download URL, and a "/"
+# or ".." in it would point the download, SHA256SUMS included, elsewhere.
+case "${VERSION#v}" in
+  ''|*[!0-9.]*) die "the version must look like v1.2.3 (VELXIO_CLI_VERSION or the latest release)" ;;
+esac
 
 ASSET="velxio-cli_${VERSION}_${OS}_${ARCH}"
-# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/$REPO/releases/download:
-# the release smoke installs the assets it is about to publish from a
-# loopback server. SHA256SUMS comes from the same place as the binary.
-BASE="${VELXIO_CLI_DOWNLOAD_BASE:-https://github.com/$REPO/releases/download}/$VERSION"
+# VELXIO_CLI_DOWNLOAD_BASE stands in for https://github.com/$REPO/releases/download,
+# for the release smoke only: it installs the assets it is about to publish
+# from a loopback server. SHA256SUMS comes from the same place as the binary,
+# so the checksum proves nothing about a base someone else chose: anything but
+# http://127.0.0.1:<port>[/<path>] is refused (scripts/smoke-compiled.ts and
+# test/install.test.ts check that).
+DOWNLOAD_BASE="https://github.com/$REPO/releases/download"
+if [ -n "${VELXIO_CLI_DOWNLOAD_BASE:-}" ]; then
+  case "$VELXIO_CLI_DOWNLOAD_BASE" in
+    # A newline, "@" or anything else outside a plain URL; then the form itself.
+    *[!A-Za-z0-9._~:/-]*) loopback=no ;;
+    *)
+      if printf '%s' "$VELXIO_CLI_DOWNLOAD_BASE" | LC_ALL=C grep -Eq '^http://127\.0\.0\.1:[0-9]+(/[A-Za-z0-9._~/-]*)?$'; then
+        loopback=yes
+      else
+        loopback=no
+      fi
+      ;;
+  esac
+  [ "$loopback" = yes ] || die "VELXIO_CLI_DOWNLOAD_BASE is only for the release smoke and must be http://127.0.0.1:<port>/<path>; unset it to install from GitHub"
+  DOWNLOAD_BASE="$VELXIO_CLI_DOWNLOAD_BASE"
+fi
+BASE="$DOWNLOAD_BASE/$VERSION"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
