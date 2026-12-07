@@ -47,7 +47,10 @@ jobs:
           mkdir -p out
           build() {
             target="$1"; label="$2"; exe="$3"
-            bun build --compile --target="$target" \
+            # The two --no-compile-autoload flags keep the binary from
+            # reading .env and bunfig.toml in the directory it is started in.
+            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+              --target="$target" \
               --define "VELXIO_CLI_VERSION=\"${VER#v}\"" \
               ./src/cli.ts --outfile "build/$label/$exe"
             (cd "build/$label" && zip -9 "../../out/velxio-cli_${VER}_${label}.zip" "$exe")
@@ -64,8 +67,11 @@ jobs:
           (cd out && sha256sum velxio-cli_* > SHA256SUMS && cat SHA256SUMS)
       - name: Smoke the Linux binary
         run: |
-          ./build/Linux_64bit/velxio-cli version
-          ./build/Linux_64bit/velxio-cli lint test/fixtures/uno-blink
+          VER="${GITHUB_REF_NAME:-dev}"
+          bun scripts/smoke-compiled.ts --binary build/Linux_64bit/velxio-cli --expect-version "${VER#v}"
+      # One command creates the release with its assets. It fails when a
+      # release for the tag exists: a published release is never re-uploaded,
+      # a broken one is fixed by the next patch version.
       - name: Create release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -74,6 +80,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
-            --generate-notes || true   # already exists on a re-run / pre-created release
-          gh release upload "$GITHUB_REF_NAME" out/velxio-cli_* out/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --clobber
+            --generate-notes \
+            out/velxio-cli_* out/SHA256SUMS

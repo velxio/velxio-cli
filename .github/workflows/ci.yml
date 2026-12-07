@@ -18,6 +18,9 @@ jobs:
       - run: bun test
       - name: Compile smoke
         run: |
-          bun build --compile --target=bun-linux-x64 ./src/cli.ts --outfile dist/velxio-cli
-          ./dist/velxio-cli version
-          ./dist/velxio-cli lint test/fixtures/uno-blink
+          # Never without the two --no-compile-autoload flags: a binary built
+          # without them reads .env and bunfig.toml where it is started.
+          bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+            --target=bun-linux-x64 ./src/cli.ts --outfile dist/velxio-cli
+          version="$(bun -e 'process.stdout.write(require("./package.json").version)')"
+          bun scripts/smoke-compiled.ts --binary dist/velxio-cli --expect-version "$version"
