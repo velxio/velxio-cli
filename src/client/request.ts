@@ -4,7 +4,7 @@ import { configError, type Warning } from '../errors.ts';
 import { LIMITS, type BoardCapability } from '../capabilities/index.ts';
 import { resolveProject, resolvePath, type ResolvedProject, type ResolveFlags } from '../config/resolve.ts';
 import { readProjectText } from '../config/text.ts';
-import { analyseDiagram, parseDiagram } from '../diagram/wokwi.ts';
+import { analyseDiagram, parseDiagram, pickWokwiBoard } from '../diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../vlx/vlx.ts';
 import { appendFlagSteps, EMPTY_PLAN, parseScenarioText, type ScenarioPlan } from '../scenario/scenario.ts';
 import { formatSize, prepareFirmware, prepareFirmwareForUnknownBoard } from '../firmware/detect.ts';
@@ -99,15 +99,9 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
     boards = a.boards;
     partIds = a.partIds;
     bundle = { kind: 'wokwi', diagram };
-    if (project.board) {
-      const match = boards.find((b) => b.kind === project.board);
-      if (!match) {
-        throw configError(`velxio.toml says board = "${project.board}" but ${circuitFile} has ${boards.map((b) => `${b.id} (${b.kind})`).join(', ')}`);
-      }
-      primaryId = match.id;
-    } else {
-      primaryId = boards[0]!.id;
-    }
+    const pick = pickWokwiBoard(boards, project.board, circuitFile);
+    warnings.push(...pick.warnings);
+    primaryId = pick.primary.id;
   } else {
     const payload = parseVlx(readProjectText(project.circuit.path, circuitFile), circuitFile);
     const a = analyseVlx(payload, circuitFile);
@@ -126,9 +120,6 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
   // A primary board without a capability only gets here once the snapshot is
   // stale (analyse* refuse it while fresh): its firmware goes unconverted.
   const primary = boards.find((b) => b.id === primaryId)!;
-  if (boards.length > 1) {
-    warnings.push({ code: 'multi_board', message: `${boards.length} boards in the circuit; firmware loads on "${primary.id}" (${primary.kind}) only` });
-  }
   checks.push(`circuit ${circuitFile} (${primary.kind}, ${partIds.length} part${partIds.length === 1 ? '' : 's'})`);
 
   // Scenario + flags.

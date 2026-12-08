@@ -1,5 +1,6 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError, type Warning } from '../errors.ts';
+import { VERSION } from '../version.ts';
 import { stripBom } from './text.ts';
 import { checkTomlPath, tomlErrorHints } from './tomlPath.ts';
 
@@ -22,6 +23,12 @@ export interface VelxioConfig {
 
 const STRING_KEYS = ['board', 'firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario', 'language'] as const;
 const PATH_KEYS: readonly string[] = ['firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario'];
+/** Top-level tables this CLI reads; any other is named, never dropped in silence. */
+const TABLES: readonly string[] = ['velxio', 'chip'];
+
+function isTable(v: unknown): boolean {
+  return typeof v === 'object' && v !== null && !(v instanceof Date);
+}
 
 export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[] } {
   let doc: Record<string, unknown>;
@@ -40,6 +47,24 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
     throw configError(`${file}: [velxio] version must be 1 (got ${JSON.stringify(t.version ?? null)})`);
   }
   const warnings: Warning[] = [];
+  for (const name of Object.keys(doc)) {
+    if (TABLES.includes(name)) continue;
+    const v = doc[name];
+    const tables = Array.isArray(v) ? v.length > 0 && v.every(isTable) : isTable(v);
+    if (name === 'firmware' && tables) {
+      throw configError(
+        `${file}: the [firmware] table (one firmware per board) needs velxio-cli 0.3.0; this is velxio-cli ${VERSION}`,
+        ['for a single board, set firmware = "<file>" under [velxio] instead'],
+        'feature_unsupported',
+      );
+    }
+    warnings.push({
+      code: 'unknown_key',
+      message: tables
+        ? `${file}: [${name}] is not a table this CLI knows; ignored`
+        : `${file}: ${name} comes before any [table] line, so it is not part of [velxio]; ignored`,
+    });
+  }
   const config: VelxioConfig = { version: 1, chips: [] };
   for (const key of STRING_KEYS) {
     const v = t[key];

@@ -69,6 +69,16 @@ export function parseVlx(text: string, file = 'project.vlx'): VlxPayload {
 }
 
 export function analyseVlx(payload: VlxPayload, file = 'project.vlx'): VlxAnalysis {
+  // run.create carries firmware for one board, and the runner page fails
+  // load_failed on any placed board without firmware: refuse it here, before
+  // the queue. One firmware per board (a [firmware] table) comes in 0.3.0.
+  if (payload.boards.length > 1) {
+    throw configError(
+      `${file} has ${payload.boards.length} boards (${payload.boards.map((b) => `${b.id} ${b.boardKind}`).join(', ')}); this CLI sends firmware for one board, and projects with more than one board need velxio-cli 0.3.0 and a [firmware] table`,
+      ['until then, keep one board in the project and export it again'],
+      'multi_board',
+    );
+  }
   const warnings: Warning[] = [];
   const stale = isSnapshotStale();
   const boards: VlxBoard[] = payload.boards.map((b) => {

@@ -23,7 +23,10 @@ source = "chips/inverter.chip.c"  # compiled server-side; .wasm binaries are ref
 Nothing is ignored in silence: a key the CLI does not know is a warning, and
 a feature that arrives in a later phase (`language = "micropython"`,
 `[[chip]]`) fails with `feature_unsupported` instead of running a different
-project than the one you wrote.
+project than the one you wrote. The same goes for tables: a top-level table
+other than `[velxio]` and `[[chip]]` is named in a warning, and a
+`[firmware]` table (one firmware per board) fails with
+`feature_unsupported`: it needs velxio-cli 0.3.0.
 
 On Windows, write paths with forward slashes (`"build/firmware.hex"`) or in
 single quotes (`'build\firmware.hex'`). Inside double quotes a backslash
@@ -53,6 +56,11 @@ part types come from `velxio-cli boards`; any Velxio board also works as
 `board-velxio-<kind>`. Parts are the `wokwi-*` elements (`wokwi-led`,
 `wokwi-pushbutton`, `wokwi-dht22`, ...) and `chip-<name>` for custom chips.
 
+Only the first board part of a diagram is simulated: a later board is left
+out, and so are its wires, with a `multi_board` warning. `[velxio] board`
+must name that first board; naming another is refused (exit 2,
+`multi_board`) instead of failing after the queue.
+
 Unknown part types are a warning (the server decides). Board types Velxio
 has no simulation for, and boards planned for a later phase, fail with
 `board_not_supported_in_ci`, naming the type and the phase. A board kind
@@ -62,8 +70,9 @@ than 30 days, and a "the server decides" warning after that.
 ## .vlx
 
 A Velxio project export (`format: "velxio-project"`, `version: 1`). The CLI
-validates the envelope and sends it verbatim; the active board is the
-primary one.
+validates the envelope and sends it verbatim. This CLI sends firmware for
+one board: a project with more than one board is refused (exit 2,
+`multi_board`); it needs velxio-cli 0.3.0 and a `[firmware]` table.
 
 ## Local lint
 

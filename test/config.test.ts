@@ -259,3 +259,33 @@ describe('files saved by Windows tools', () => {
     }
   });
 });
+
+describe('top-level tables in velxio.toml', () => {
+  test('a [firmware] table needs velxio-cli 0.3.0, never ignored', () => {
+    // 0.3.0's one-firmware-per-board table. Ignored, it would run the
+    // project with [velxio] firmware only, or with none.
+    for (const text of [
+      '[velxio]\nversion = 1\n[firmware]\nuno = "build/uno.hex"\nesp = "build/esp.bin"\n',
+      '[velxio]\nversion = 1\nfirmware = "a.hex"\n[[firmware]]\nboard = "esp"\n',
+      'firmware.uno = "build/uno.hex"\n[velxio]\nversion = 1\n',
+    ]) {
+      const e = thrown(() => parseVelxioToml(text));
+      expect(e.code).toBe('feature_unsupported');
+      expect(e.exitCode).toBe(2);
+      expect(e.message).toMatch(/^velxio\.toml: the \[firmware\] table \(one firmware per board\) needs velxio-cli 0\.3\.0; this is velxio-cli \d+\.\d+\.\d+/);
+      expect(e.hints).toEqual(['for a single board, set firmware = "<file>" under [velxio] instead']);
+    }
+  });
+
+  test('any other table, or a key above [velxio], is named in a warning', () => {
+    const { config, warnings } = parseVelxioToml('board = "esp32-s3"\n[velxio]\nversion = 1\n[simulation]\nspeed = 2\n[[extra]]\na = 1\n');
+    expect(config.board).toBeUndefined();
+    expect(warnings).toEqual([
+      { code: 'unknown_key', message: 'velxio.toml: board comes before any [table] line, so it is not part of [velxio]; ignored' },
+      { code: 'unknown_key', message: 'velxio.toml: [simulation] is not a table this CLI knows; ignored' },
+      { code: 'unknown_key', message: 'velxio.toml: [extra] is not a table this CLI knows; ignored' },
+    ]);
+    // A top-level firmware that is not a table is not the 0.3.0 table.
+    expect(parseVelxioToml('firmware = "a.hex"\n[velxio]\nversion = 1\n').warnings[0]?.message).toBe('velxio.toml: firmware comes before any [table] line, so it is not part of [velxio]; ignored');
+  });
+});

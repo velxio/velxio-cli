@@ -5,10 +5,11 @@ import { runCommand } from '../src/commands/run.ts';
 import type { Output } from '../src/ui/types.ts';
 import { sampleHex } from './helpers/binaries.ts';
 import { rmTmp, tmpProject, UNO_DIAGRAM } from './helpers/tmp.ts';
+import { thrown } from './helpers/thrown.ts';
 import { windowsBytes } from './helpers/windows.ts';
 
 /**
- * The project files as `lint` and `run` read them. Both commands
+ * The project files as `lint` and `run` read them (C9, C10). Both commands
  * call prepareRun before anything touches the network: a refusal here is an
  * exit 2 at lint time and before the queue at run time.
  */
@@ -38,7 +39,18 @@ async function lintAndRun(dir: string): Promise<{ lint: number; run: number; lin
   return { lint, run, lintErr: l.stderrText(), runErr: r.stderrText() };
 }
 
+const TWO_BOARD_DIAGRAM = JSON.stringify({
+  version: 1,
+  parts: [
+    { type: 'wokwi-arduino-uno', id: 'uno' },
+    { type: 'board-esp32-s3-devkitc-1', id: 'esp' },
+    { type: 'wokwi-led', id: 'led1' },
+  ],
+  connections: [['uno:13', 'led1:A', 'green', []], ['esp:TX', 'uno:0', 'blue', []]],
+});
+
 const UNO_BOARD = { id: 'uno', boardKind: 'arduino-uno', x: 0, y: 0, activeFileGroupId: 'g1' };
+const ESP_BOARD = { id: 'esp', boardKind: 'esp32-s3', x: 300, y: 0, activeFileGroupId: 'g2' };
 
 function vlx(boards: Array<typeof UNO_BOARD>): string {
   return JSON.stringify({ format: 'velxio-project', version: 1, boards, fileGroups: { g1: [], g2: [] }, components: [], wires: [], activeBoardId: 'uno' });
@@ -75,6 +87,69 @@ describe('project files saved by Windows tools reach the run request', () => {
         expect(err).toContain('error: velxio.toml: [velxio] firmware = "build\\firmware.hex": inside double quotes a backslash starts an escape');
         expect(err).toContain('  hint: use forward slashes or single quotes: firmware = "build/firmware.hex" or firmware = \'build\\firmware.hex\'');
         expect(err).not.toContain('not found');
+      }
+    } finally {
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('two boards: refuse what cannot run, say what is left out', () => {
+  test('a .vlx with two boards is refused at lint and at run: it needs velxio-cli 0.3.0', async () => {
+    const dir = tmpProject({ 'circuit.vlx': vlx([UNO_BOARD, ESP_BOARD]), 'fw.hex': sampleHex() });
+    try {
+      // It used to lint clean with a multi_board warning and end load_failed,
+      // exit 5, after the queue.
+      expect(thrown(() => prepareRun(dir, LINT)).code).toBe('multi_board');
+      const out = await lintAndRun(dir);
+      expect(out.lint).toBe(2);
+      expect(out.run).toBe(2);
+      for (const err of [out.lintErr, out.runErr]) {
+        expect(err).toContain('error (multi_board): circuit.vlx has 2 boards (uno arduino-uno, esp esp32-s3)');
+        expect(err).toContain('need velxio-cli 0.3.0 and a [firmware] table');
+      }
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('board = naming the second board of a Wokwi diagram is refused at lint and at run', async () => {
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nboard = "esp32-s3"\nfirmware = "fw.hex"\n', 'diagram.json': TWO_BOARD_DIAGRAM, 'fw.hex': sampleHex() });
+    try {
+      const out = await lintAndRun(dir);
+      expect(out.lint).toBe(2);
+      expect(out.run).toBe(2);
+      for (const err of [out.lintErr, out.runErr]) {
+        expect(err).toContain('error (multi_board): velxio.toml says board = "esp32-s3"');
+        expect(err).toContain('only the first board of a Wokwi diagram is simulated, and that is "uno" (arduino-uno)');
+      }
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('a Wokwi diagram with two boards runs its first, and the warning says what is left out', () => {
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.hex"\n', 'diagram.json': TWO_BOARD_DIAGRAM, 'fw.hex': sampleHex() });
+    try {
+      const p = prepareRun(dir, RUN);
+      expect(p.request.create.primary_board_id).toBe('uno');
+      expect(p.request.create.firmware).toEqual([{ board_id: 'uno', blob: 'fw-uno', format: 'hex' }]);
+      expect(p.warnings.filter((w) => w.code === 'multi_board')).toEqual([
+        { code: 'multi_board', message: 'diagram.json: only the first board of a Wokwi diagram is simulated, "uno" (arduino-uno); "esp" (esp32-s3) is left out, and so are its wires' },
+      ]);
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('a [firmware] table is refused at lint and at run: it needs velxio-cli 0.3.0', async () => {
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\n[firmware]\nuno = "fw.hex"\n', 'diagram.json': UNO_DIAGRAM, 'fw.hex': sampleHex() });
+    try {
+      const out = await lintAndRun(dir);
+      expect(out.lint).toBe(2);
+      expect(out.run).toBe(2);
+      for (const err of [out.lintErr, out.runErr]) {
+        expect(err).toContain('error (feature_unsupported): velxio.toml: the [firmware] table (one firmware per board) needs velxio-cli 0.3.0');
       }
     } finally {
       rmTmp(dir);
