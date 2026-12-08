@@ -21,8 +21,13 @@ export class TtyRenderer implements Renderer {
   }
 
   welcome(w: Welcome, cliVersion: string): void {
-    const resets = w.minutes.resets_at ? ` (resets ${w.minutes.resets_at.slice(0, 10)})` : '';
-    this.line(`velxio-cli ${cliVersion} · plan ${w.plan} · ${fmtMinutes(w.minutes.remaining_ms)} of ${fmtMinutes(w.minutes.cap_ms)} min left${resets}`);
+    const m = w.minutes as Partial<Welcome['minutes']> | null | undefined;
+    if (!m || typeof m !== 'object') {
+      this.line(`velxio-cli ${cliVersion} · plan ${w.plan}`);
+      return;
+    }
+    const resets = typeof m.resets_at === 'string' && m.resets_at ? ` (resets ${m.resets_at.slice(0, 10)})` : '';
+    this.line(`velxio-cli ${cliVersion} · plan ${w.plan} · ${fmtMinutes(m.remaining_ms ?? 0)} of ${fmtMinutes(m.cap_ms ?? 0)} min left${resets}`);
   }
 
   project(p: ProjectSummary): void {

@@ -60,7 +60,7 @@ export function describeClose(code: number, reason: string): string {
     case 4400:
       return `protocol error: the server closed the socket${r}`;
     case 1001:
-      return `the server dropped the connection (missed pings)${r}`;
+      return `the server closed the connection (going away)${r}`;
     case 1006:
       return `connection closed abnormally${r}`;
     case 1011:

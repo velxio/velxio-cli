@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../src/protocol/exitCodes.ts';
+import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../src/protocol/exitCodes.ts';
 import { EXIT } from '../src/errors.ts';
 import { resolveServer, resolveToken } from '../src/credentials.ts';
 import { thrown } from './helpers/thrown.ts';
@@ -18,6 +18,11 @@ describe('exit codes', () => {
     expect(exitCodeForClose(4401)).toBe(3);
     expect(exitCodeForClose(4402)).toBe(3);
     for (const c of [4429, 4503, 4400, 1001, 1006, 1011, 1008]) expect(exitCodeForClose(c)).toBe(5);
+  });
+
+  test('a 1001 close (a stopping API process) reads "going away", not "missed pings"', () => {
+    expect(describeClose(1001, '')).toBe('the server closed the connection (going away)');
+    expect(describeClose(1001, 'restart')).toBe('the server closed the connection (going away) (restart)');
   });
 
   test('run.end: status decides; timeout takes the flag; user cancel is 130', () => {

@@ -363,3 +363,118 @@ describe('protocol walk against a fake server', () => {
     }
   });
 });
+
+/** The happy path after run.create, with `during` frames sent before run.end. */
+function walk(during: (send: (o: Record<string, unknown>) => void) => void, welcome: Record<string, unknown> = WELCOME) {
+  return fakeServer((ws, msg, _state, send) => {
+    if (msg.t === 'hello') send(welcome);
+    else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_h1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_h1' });
+    else if (msg.t === 'blobs.done') {
+      during(send);
+      send({ t: 'run.end', status: 'passed', reason: 'plan_complete', exit_code: 0, sim_ms: 100, wall_ms: 100, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_h1' });
+      ws.close(1000);
+    }
+  });
+}
+
+describe('frames the CLI must survive', () => {
+  // A short idle timer: if the CLI chokes on a frame it ends exit 5 quickly instead of hanging the test.
+  const base = { token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), idleTimeoutMs: 1500 };
+
+  test('a welcome without minutes (absent or null) still sends run.create and the run passes', async () => {
+    for (const minutes of [undefined, null]) {
+      const welcome: Record<string, unknown> = { ...WELCOME, minutes };
+      if (minutes === undefined) delete welcome.minutes;
+      const srv = walk(() => {}, welcome);
+      const out = capture();
+      try {
+        const code = await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done;
+        expect({ minutes, code }).toEqual({ minutes, code: 0 });
+        expect(srv.state.received.map((m) => m.t)).toContain('run.create');
+        expect(out.stderrText()).toContain('velxio-cli 0.1.0 · plan pro\n');
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
+  test('a warning without a string message prints its code, in tty and --json, also inside welcome', async () => {
+    const srv = walk(
+      (send) => {
+        send({ t: 'warning', code: 'engine_hint' });
+        send({ t: 'warning', code: 'serial_dropped', message: null });
+      },
+      { ...WELCOME, warnings: [{ code: 'welcome_note' }] },
+    );
+    try {
+      const out = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      const err = out.stderrText();
+      expect(err).toContain('warning: welcome_note\n');
+      expect(err).toContain('warning: engine_hint\n');
+      expect(err).toContain('warning: serial_dropped\n');
+      expect(err).toContain('PASS ');
+      const json = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new JsonRenderer(json) }).done).toBe(0);
+      const warnings = json.stdoutText().trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'warning');
+      expect(warnings.map((w) => [w.code, w.message])).toEqual([
+        ['welcome_note', 'welcome_note'],
+        ['engine_hint', 'engine_hint'],
+        ['serial_dropped', 'serial_dropped'],
+      ]);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('a serial frame without data is skipped with one warning; the good chunks still print', async () => {
+    const srv = walk((send) => {
+      send({ t: 'serial', board_id: 'uno', data_b64: b64('before '), sim_us: 1 });
+      send({ t: 'serial', board_id: 'uno', sim_us: 2 });
+      send({ t: 'serial', board_id: 'uno', data_b64: null, sim_us: 3 });
+      send({ t: 'serial', board_id: 'uno', data_b64: b64('after\n'), sim_us: 4 });
+    });
+    const out = capture();
+    try {
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      expect(out.stdoutText()).toBe('before after\n');
+      expect(out.stderrText().match(/skipped a serial frame without data/g)?.length).toBe(1);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('an upgrade accepted and never answered ends exit 5 at the connect timer, naming the server', async () => {
+    // Accepts the TCP connection, reads the upgrade request, never answers it.
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+    const server = `http://127.0.0.1:${silent.port}`;
+    const out = capture();
+    try {
+      const done = startSession(request(), { ...base, server, connectTimeoutMs: 300, renderer: new TtyRenderer(out) }).done;
+      const result = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r('still waiting after 5 s'), 5000))]);
+      expect(result).toBe(5);
+      expect(out.stderrText()).toContain(`error (connect): ${server} did not complete the WebSocket upgrade within 0.3 s\n`);
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  test('a 1001 close mid-run reads "going away", not "missed pings"', async () => {
+    const srv = fakeServer((ws, msg, _state, send) => {
+      if (msg.t === 'hello') send(WELCOME);
+      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_g1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_g1' });
+      else if (msg.t === 'blobs.done') {
+        send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
+        ws.close(1001);
+      }
+    });
+    const out = capture();
+    try {
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(5);
+      expect(out.stderrText()).toContain('error (runner_lost): connection lost before run.end: the server closed the connection (going away)\n');
+      expect(out.stderrText()).not.toContain('missed pings');
+    } finally {
+      srv.stop();
+    }
+  });
+});
