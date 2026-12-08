@@ -1,8 +1,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError, type Warning } from '../errors.ts';
-import { VERSION } from '../version.ts';
 import { stripBom } from './text.ts';
-import { checkTomlPath, tomlErrorHints } from './tomlPath.ts';
+import { tomlErrorHints } from './tomlPath.ts';
 
 /**
  * `[velxio]` table. The key names are the VS Code extension's
@@ -22,7 +21,6 @@ export interface VelxioConfig {
 }
 
 const STRING_KEYS = ['board', 'firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario', 'language'] as const;
-const PATH_KEYS: readonly string[] = ['firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario'];
 /** Top-level tables this CLI reads; any other is named, never dropped in silence. */
 const TABLES: readonly string[] = ['velxio', 'chip'];
 
@@ -30,7 +28,12 @@ function isTable(v: unknown): boolean {
   return typeof v === 'object' && v !== null && !(v instanceof Date);
 }
 
-export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[] } {
+/**
+ * `firmwareTable` says the file has velxio-cli 0.3.0's `[firmware]` table
+ * (one firmware per board); resolveProject decides whether this run can do
+ * without it. Path values are checked there too, on the value a run uses.
+ */
+export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[]; firmwareTable: boolean } {
   let doc: Record<string, unknown>;
   try {
     doc = parseToml(stripBom(text)) as Record<string, unknown>;
@@ -47,16 +50,14 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
     throw configError(`${file}: [velxio] version must be 1 (got ${JSON.stringify(t.version ?? null)})`);
   }
   const warnings: Warning[] = [];
+  let firmwareTable = false;
   for (const name of Object.keys(doc)) {
     if (TABLES.includes(name)) continue;
     const v = doc[name];
     const tables = Array.isArray(v) ? v.length > 0 && v.every(isTable) : isTable(v);
     if (name === 'firmware' && tables) {
-      throw configError(
-        `${file}: the [firmware] table (one firmware per board) needs velxio-cli 0.3.0; this is velxio-cli ${VERSION}`,
-        ['for a single board, set firmware = "<file>" under [velxio] instead'],
-        'feature_unsupported',
-      );
+      firmwareTable = true;
+      continue;
     }
     warnings.push({
       code: 'unknown_key',
@@ -70,7 +71,6 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
     const v = t[key];
     if (v === undefined) continue;
     if (typeof v !== 'string' || !v) throw configError(`${file}: [velxio] ${key} must be a non-empty string`);
-    if (PATH_KEYS.includes(key)) checkTomlPath(file, 'velxio', key, v);
     config[key] = v;
   }
   for (const key of Object.keys(t)) {
@@ -96,5 +96,5 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
       });
     }
   }
-  return { config, warnings };
+  return { config, warnings, firmwareTable };
 }

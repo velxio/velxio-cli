@@ -1,7 +1,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError } from '../errors.ts';
 import { stripBom } from './text.ts';
-import { checkTomlPath, tomlErrorHints } from './tomlPath.ts';
+import { tomlErrorHints } from './tomlPath.ts';
 
 /**
  * The documented `wokwi.toml` key set. We read Wokwi's file format with our
@@ -38,7 +38,6 @@ export function parseWokwiToml(text: string, file = 'wokwi.toml'): WokwiConfig {
     const v = t[key];
     if (v === undefined) return undefined;
     if (typeof v !== 'string' || !v) throw configError(`${file}: [wokwi] ${key} must be a non-empty string`);
-    if (key === 'firmware' || key === 'elf') checkTomlPath(file, 'wokwi', key, v);
     return v;
   };
   const num = (key: string): number | undefined => {

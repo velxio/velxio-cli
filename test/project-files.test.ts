@@ -33,7 +33,8 @@ function capture(): Output & { stderrText: () => string } {
 async function lintAndRun(dir: string): Promise<{ lint: number; run: number; lintErr: string; runErr: string }> {
   const l = capture();
   const r = capture();
-  const lint = lintCommand(dir, {}, l);
+  // await: lint turns async once it may ask the server about a board (C4).
+  const lint = await lintCommand(dir, {}, l);
   // Port 9 on localhost: nothing listens, and a refusal never gets that far.
   const run = await runCommand(dir, { token: TOKEN, server: 'http://127.0.0.1:9', timeout: 30000, timeoutExitCode: 42 }, { out: r, stdinIsTTY: false, env: {} });
   return { lint, run, lintErr: l.stderrText(), runErr: r.stderrText() };
@@ -64,7 +65,7 @@ describe('project files saved by Windows tools reach the run request', () => {
       'test.yaml': windowsBytes('name: blink\nsteps:\n  - wait-serial: "ready"\n', 'utf16le'),
       'fw.hex': sampleHex(),
     });
-    const vlxDir = tmpProject({ 'circuit.vlx': windowsBytes(vlx([UNO_BOARD]), 'utf8-bom'), 'fw.hex': sampleHex() });
+    const vlxDir = tmpProject({ 'circuit.vlx': windowsBytes(vlx([UNO_BOARD]), 'utf16le'), 'fw.hex': sampleHex() });
     try {
       const p = prepareRun(dir, RUN);
       expect(p.boardKind).toBe('arduino-uno');
@@ -88,6 +89,20 @@ describe('project files saved by Windows tools reach the run request', () => {
         expect(err).toContain('  hint: use forward slashes or single quotes: firmware = "build/firmware.hex" or firmware = \'build\\firmware.hex\'');
         expect(err).not.toContain('not found');
       }
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('a broken path a flag overrides is a warning, and lint passes as it did on 0.2.3', async () => {
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "build\\firmware.hex"\n', 'diagram.json': UNO_DIAGRAM, 'fw.hex': sampleHex() });
+    try {
+      const p = prepareRun(dir, { ...RUN, firmware: 'fw.hex' });
+      expect(p.request.create.firmware).toEqual([{ board_id: 'uno', blob: 'fw-uno', format: 'hex' }]);
+      expect(p.warnings.map((w) => w.code)).toEqual(['path_escape']);
+      const out = capture();
+      expect(await lintCommand(dir, { firmware: 'fw.hex' }, out)).toBe(0);
+      expect(out.stderrText()).toContain('velxio.toml: [velxio] firmware = "build\\firmware.hex" is not used this time (--firmware comes first)');
     } finally {
       rmTmp(dir);
     }

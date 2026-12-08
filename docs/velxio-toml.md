@@ -24,15 +24,19 @@ Nothing is ignored in silence: a key the CLI does not know is a warning, and
 a feature that arrives in a later phase (`language = "micropython"`,
 `[[chip]]`) fails with `feature_unsupported` instead of running a different
 project than the one you wrote. The same goes for tables: a top-level table
-other than `[velxio]` and `[[chip]]` is named in a warning, and a
-`[firmware]` table (one firmware per board) fails with
-`feature_unsupported`: it needs velxio-cli 0.3.0.
+other than `[velxio]` and `[[chip]]` is named in a warning. A `[firmware]`
+table (one firmware per board) needs velxio-cli 0.3.0: when it is the only
+firmware the project names, it fails with `feature_unsupported`; next to a
+`[velxio] firmware` (or `flasher_args`, `elf`, `--firmware`, `--elf`), that
+firmware runs and the table is named in a `feature_ignored` warning.
 
 On Windows, write paths with forward slashes (`"build/firmware.hex"`) or in
 single quotes (`'build\firmware.hex'`). Inside double quotes a backslash
 starts an escape: `"build\firmware.hex"` holds a form feed, not a folder
 separator, and the CLI refuses a path like that (exit 2) instead of looking
-for a file that cannot exist. `velxio.toml`, `wokwi.toml`, `diagram.json`,
+for a file that cannot exist. A broken path the run does not use (a flag or
+another key comes first, see the resolution order below) is a `path_escape`
+warning instead. `velxio.toml`, `wokwi.toml`, `diagram.json`,
 the `.vlx` and the scenario may be saved as UTF-8, with or without a byte
 order mark, or as UTF-16 with one (what Windows PowerShell 5.1's `>` and
 `Out-File` write).
@@ -57,9 +61,11 @@ part types come from `velxio-cli boards`; any Velxio board also works as
 `wokwi-pushbutton`, `wokwi-dht22`, ...) and `chip-<name>` for custom chips.
 
 Only the first board part of a diagram is simulated: a later board is left
-out, and so are its wires, with a `multi_board` warning. `[velxio] board`
-must name that first board; naming another is refused (exit 2,
-`multi_board`) instead of failing after the queue.
+out, and so are its wires, with a `multi_board` warning. Every board part is
+still checked, so a later board Velxio CI cannot run is refused the same way
+a first one is (see below). `[velxio] board` must name that first board;
+naming another is refused (exit 2, `multi_board`) instead of failing after
+the queue.
 
 Unknown part types are a warning (the server decides). Board types Velxio
 has no simulation for, and boards planned for a later phase, fail with
