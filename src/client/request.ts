@@ -3,6 +3,7 @@ import path from 'node:path';
 import { configError, type Warning } from '../errors.ts';
 import { LIMITS, type BoardCapability } from '../capabilities/index.ts';
 import { resolveProject, resolvePath, type ResolvedProject, type ResolveFlags } from '../config/resolve.ts';
+import { readProjectText } from '../config/text.ts';
 import { analyseDiagram, parseDiagram } from '../diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../vlx/vlx.ts';
 import { appendFlagSteps, EMPTY_PLAN, parseScenarioText, type ScenarioPlan } from '../scenario/scenario.ts';
@@ -92,7 +93,7 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
   const circuitFile = rel(project.circuit.path);
   fileSize(project.circuit.path, LIMITS.max_diagram_bytes, 'circuit');
   if (project.circuit.kind === 'diagram') {
-    const diagram = parseDiagram(fs.readFileSync(project.circuit.path, 'utf8'), circuitFile);
+    const diagram = parseDiagram(readProjectText(project.circuit.path, circuitFile), circuitFile);
     const a = analyseDiagram(diagram, circuitFile);
     warnings.push(...a.warnings);
     boards = a.boards;
@@ -108,7 +109,7 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
       primaryId = boards[0]!.id;
     }
   } else {
-    const payload = parseVlx(fs.readFileSync(project.circuit.path, 'utf8'), circuitFile);
+    const payload = parseVlx(readProjectText(project.circuit.path, circuitFile), circuitFile);
     const a = analyseVlx(payload, circuitFile);
     warnings.push(...a.warnings);
     boards = a.boards;
@@ -136,7 +137,7 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
   if (project.scenario) {
     const scenarioFile = rel(project.scenario);
     fileSize(project.scenario, LIMITS.max_scenario_bytes, 'scenario');
-    plan = parseScenarioText(fs.readFileSync(project.scenario, 'utf8'), { partIds: partSet, tolerancePct: flags.screenshotTolerance ?? 0.5, file: scenarioFile });
+    plan = parseScenarioText(readProjectText(project.scenario, scenarioFile), { partIds: partSet, tolerancePct: flags.screenshotTolerance ?? 0.5, file: scenarioFile });
     warnings.push(...plan.warnings);
   }
   plan = appendFlagSteps(plan, flags, partSet);

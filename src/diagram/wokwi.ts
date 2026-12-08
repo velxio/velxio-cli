@@ -1,4 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from '../config/text.ts';
 import { isKnownPartType, isReady, isSnapshotStale, LIMITS, notRunnableHints, waitingFor, resolveWokwiType, type BoardCapability } from '../capabilities/index.ts';
 
 /**
@@ -48,7 +49,7 @@ function isPseudoPart(id: string): boolean {
 export function parseDiagram(text: string, file = 'diagram.json'): WokwiDiagram {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(stripBom(text));
   } catch (err) {
     throw configError(`${file}: not valid JSON (${(err as Error).message})`);
   }

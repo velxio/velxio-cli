@@ -1,4 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from '../config/text.ts';
 import { boardByKind, isReady, isSnapshotStale, notRunnableHints, waitingFor, type BoardCapability } from '../capabilities/index.ts';
 
 /**
@@ -35,7 +36,7 @@ export interface VlxAnalysis {
 export function parseVlx(text: string, file = 'project.vlx'): VlxPayload {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(stripBom(text));
   } catch (err) {
     throw configError(`${file}: not valid JSON (${(err as Error).message})`);
   }

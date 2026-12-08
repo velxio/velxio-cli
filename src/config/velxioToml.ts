@@ -1,5 +1,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from './text.ts';
+import { checkTomlPath, tomlErrorHints } from './tomlPath.ts';
 
 /**
  * `[velxio]` table. The key names are the VS Code extension's
@@ -19,13 +21,15 @@ export interface VelxioConfig {
 }
 
 const STRING_KEYS = ['board', 'firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario', 'language'] as const;
+const PATH_KEYS: readonly string[] = ['firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario'];
 
 export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[] } {
   let doc: Record<string, unknown>;
   try {
-    doc = parseToml(text) as Record<string, unknown>;
+    doc = parseToml(stripBom(text)) as Record<string, unknown>;
   } catch (err) {
-    throw configError(`${file}: ${(err as Error).message}`);
+    const message = (err as Error).message;
+    throw configError(`${file}: ${message}`, tomlErrorHints(message));
   }
   const table = doc.velxio;
   if (!table || typeof table !== 'object' || Array.isArray(table)) {
@@ -41,6 +45,7 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
     const v = t[key];
     if (v === undefined) continue;
     if (typeof v !== 'string' || !v) throw configError(`${file}: [velxio] ${key} must be a non-empty string`);
+    if (PATH_KEYS.includes(key)) checkTomlPath(file, 'velxio', key, v);
     config[key] = v;
   }
   for (const key of Object.keys(t)) {

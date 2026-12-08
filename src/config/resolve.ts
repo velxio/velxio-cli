@@ -3,6 +3,7 @@ import path from 'node:path';
 import { configError, type Warning } from '../errors.ts';
 import { parseVelxioToml, type VelxioConfig } from './velxioToml.ts';
 import { parseWokwiToml, type WokwiConfig } from './wokwiToml.ts';
+import { readProjectText } from './text.ts';
 
 export type ConfigKind = 'velxio' | 'wokwi' | 'vlx';
 
@@ -79,13 +80,13 @@ export function resolveProject(dirArg: string, flags: ResolveFlags = {}): Resolv
   if (exists(velxioPath)) {
     configKind = 'velxio';
     configPath = velxioPath;
-    const parsed = parseVelxioToml(fs.readFileSync(velxioPath, 'utf8'), 'velxio.toml');
+    const parsed = parseVelxioToml(readProjectText(velxioPath, 'velxio.toml'), 'velxio.toml');
     velxio = parsed.config;
     warnings.push(...parsed.warnings);
   } else if (exists(wokwiPath)) {
     configKind = 'wokwi';
     configPath = wokwiPath;
-    wokwi = parseWokwiToml(fs.readFileSync(wokwiPath, 'utf8'), 'wokwi.toml');
+    wokwi = parseWokwiToml(readProjectText(wokwiPath, 'wokwi.toml'), 'wokwi.toml');
   } else {
     const vlxFiles = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.vlx') && exists(path.join(dir, f)));
     if (vlxFiles.length === 1) {

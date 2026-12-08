@@ -25,6 +25,15 @@ a feature that arrives in a later phase (`language = "micropython"`,
 `[[chip]]`) fails with `feature_unsupported` instead of running a different
 project than the one you wrote.
 
+On Windows, write paths with forward slashes (`"build/firmware.hex"`) or in
+single quotes (`'build\firmware.hex'`). Inside double quotes a backslash
+starts an escape: `"build\firmware.hex"` holds a form feed, not a folder
+separator, and the CLI refuses a path like that (exit 2) instead of looking
+for a file that cannot exist. `velxio.toml`, `wokwi.toml`, `diagram.json`,
+the `.vlx` and the scenario may be saved as UTF-8, with or without a byte
+order mark, or as UTF-16 with one (what Windows PowerShell 5.1's `>` and
+`Out-File` write).
+
 ## Resolution order
 
 - Config file: `velxio.toml` > `wokwi.toml` > exactly one `*.vlx` in the

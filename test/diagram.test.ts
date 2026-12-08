@@ -1,12 +1,38 @@
 import { describe, expect, test } from 'bun:test';
 import { analyseDiagram, parseDiagram } from '../src/diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../src/vlx/vlx.ts';
+import { decodeProjectText } from '../src/config/text.ts';
 import { UNO_DIAGRAM } from './helpers/tmp.ts';
+import { WINDOWS_ENCODINGS, windowsBytes } from './helpers/windows.ts';
 import { thrown } from './helpers/thrown.ts';
 
 function diagram(parts: unknown[], connections: unknown[] = []): string {
   return JSON.stringify({ version: 1, parts, connections });
 }
+
+describe('project files saved by Windows tools', () => {
+  test('a diagram.json and a .vlx with a UTF-8 BOM, or in UTF-16 LE or BE, parse', () => {
+    // A BOM used to be `not valid JSON (JSON Parse error: Unrecognized token '<U+FEFF>')`.
+    const vlx = JSON.stringify({ format: 'velxio-project', version: 1, boards: [{ id: 'b', boardKind: 'arduino-uno', x: 0, y: 0, activeFileGroupId: 'g' }], fileGroups: { g: [{ name: 'a.ino', content: 'é' }] }, components: [], wires: [], activeBoardId: 'b' });
+    for (const enc of WINDOWS_ENCODINGS) {
+      const d = parseDiagram(decodeProjectText(windowsBytes(UNO_DIAGRAM, enc), 'diagram.json'));
+      expect(analyseDiagram(d).boards[0]?.kind).toBe('arduino-uno');
+      const v = parseVlx(decodeProjectText(windowsBytes(vlx, enc), 'p.vlx'));
+      expect(v.fileGroups.g?.[0]?.content).toBe('é');
+    }
+    // And a BOM still in a string handed straight to the parsers.
+    expect(parseDiagram(`\ufeff${UNO_DIAGRAM}`).parts).toHaveLength(2);
+    expect(parseVlx(`\ufeff${vlx}`).boards).toHaveLength(1);
+  });
+
+  test('plain UTF-8 reads as before; UTF-16 without a BOM is named, not a JSON error', () => {
+    expect(decodeProjectText(new Uint8Array(Buffer.from('{"a":"é"}', 'utf8')), 'x.json')).toBe('{"a":"é"}');
+    const e = thrown(() => decodeProjectText(new Uint8Array(Buffer.from(UNO_DIAGRAM, 'utf16le')), 'diagram.json'));
+    expect(e.exitCode).toBe(2);
+    expect(e.message).toBe('diagram.json: holds NUL bytes, as UTF-16 without a byte order mark does');
+    expect(e.hints).toEqual(['save it as UTF-8']);
+  });
+});
 
 describe('diagram.json', () => {
   test('parses and finds the board and parts', () => {

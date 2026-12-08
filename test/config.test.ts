@@ -5,6 +5,7 @@ import { resolveProject } from '../src/config/resolve.ts';
 import { CliError } from '../src/errors.ts';
 import { rmTmp, tmpProject, UNO_DIAGRAM } from './helpers/tmp.ts';
 import { thrown } from './helpers/thrown.ts';
+import { WINDOWS_ENCODINGS, windowsBytes } from './helpers/windows.ts';
 
 describe('velxio.toml', () => {
   test('parses the documented keys', () => {
@@ -186,6 +187,73 @@ describe('resolveProject precedence', () => {
     const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\n' });
     try {
       expect(() => resolveProject(dir)).toThrow(/circuit file not found/);
+    } finally {
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('files saved by Windows tools', () => {
+  test('a velxio.toml or wokwi.toml with a UTF-8 BOM, or in UTF-16 LE or BE, parses', () => {
+    // A BOM used to be "only letter, numbers, dashes and underscores are
+    // allowed in keys", with the invisible character under the caret.
+    for (const enc of WINDOWS_ENCODINGS) {
+      const dir = tmpProject({
+        'velxio.toml': windowsBytes('# é\n[velxio]\nversion = 1\nboard = "arduino-uno"\nfirmware = "build/a.hex"\n', enc),
+        'diagram.json': UNO_DIAGRAM,
+      });
+      const wdir = tmpProject({ 'wokwi.toml': windowsBytes('[wokwi]\nversion = 1\nfirmware = "build/b.bin"\n', enc), 'diagram.json': UNO_DIAGRAM });
+      try {
+        const p = resolveProject(dir);
+        expect(p.board).toBe('arduino-uno');
+        expect(p.firmware?.path).toBe(`${dir}/build/a.hex`);
+        expect(p.warnings).toEqual([]);
+        expect(resolveProject(wdir).firmware?.path).toBe(`${wdir}/build/b.bin`);
+      } finally {
+        rmTmp(dir);
+        rmTmp(wdir);
+      }
+    }
+  });
+
+  test('a backslash path in double quotes is refused with the fix, never read as a control character', () => {
+    // "build\firmware.hex" parses to a form feed: lint used to look for
+    // <dir>/build<FF>irmware.hex and answer "firmware not found".
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "build\\firmware.hex"\n', 'diagram.json': UNO_DIAGRAM });
+    try {
+      const e = thrown(() => resolveProject(dir));
+      expect(e.exitCode).toBe(2);
+      expect(e.message).toBe('velxio.toml: [velxio] firmware = "build\\firmware.hex": inside double quotes a backslash starts an escape, so \\f is read as a control character, not as part of the path');
+      expect(e.hints).toEqual(['use forward slashes or single quotes: firmware = "build/firmware.hex" or firmware = \'build\\firmware.hex\'']);
+    } finally {
+      rmTmp(dir);
+    }
+    // Every key that holds a path, and wokwi.toml too; two escapes are both named.
+    const two = thrown(() => parseVelxioToml('[velxio]\nversion = 1\nscenario = "D:\\build\\test.yaml"\n'));
+    expect(two.message).toContain('so \\b and \\t are read as control characters');
+    expect(two.hints[0]).toContain('scenario = "D:/build/test.yaml" or scenario = \'D:\\build\\test.yaml\'');
+    for (const key of ['flasher_args', 'elf', 'diagram', 'project']) {
+      expect(thrown(() => parseVelxioToml(`[velxio]\nversion = 1\n${key} = "out\\new.bin"\n`)).hints[0]).toContain('use forward slashes or single quotes');
+    }
+    expect(thrown(() => parseWokwiToml('[wokwi]\nversion = 1\nfirmware = "build\\release\\fw.bin"\n')).message).toContain('so \\r and \\f are read as control characters');
+    expect(thrown(() => parseWokwiToml('[wokwi]\nversion = 1\nelf = "build\\fw.elf"\n')).hints[0]).toContain("elf = 'build\\fw.elf'");
+  });
+
+  test('a TOML error about an escape gets the same hint; single quotes and \\\\ keep working', () => {
+    const e = thrown(() => parseVelxioToml('[velxio]\nversion = 1\nfirmware = "C:\\Users\\me\\fw.hex"\n'));
+    expect(e.message).toContain('invalid non-hex character in unicode escape');
+    expect(e.hints).toEqual(['use forward slashes or single quotes for paths ("build/firmware.hex" or \'build\\firmware.hex\'): inside double quotes a backslash starts an escape']);
+    expect(thrown(() => parseWokwiToml('[wokwi]\nversion = 1\nfirmware = "build\\apps\\fw.bin"\n')).hints[0]).toContain('use forward slashes or single quotes');
+    // A syntax error that is not about an escape gets no such hint.
+    expect(thrown(() => parseVelxioToml('[velxio]\nversion = = 1\n')).hints).toEqual([]);
+    const dir = tmpProject({
+      'velxio.toml': "[velxio]\nversion = 1\nfirmware = 'build\\firmware.hex'\nelf = \"build\\\\firmware.elf\"\n",
+      'diagram.json': UNO_DIAGRAM,
+    });
+    try {
+      const p = resolveProject(dir);
+      expect(p.firmware?.path).toBe(`${dir}/build/firmware.hex`);
+      expect(parseVelxioToml("[velxio]\nversion = 1\nelf = \"build\\\\firmware.elf\"\n").config.elf).toBe('build\\firmware.elf');
     } finally {
       rmTmp(dir);
     }
