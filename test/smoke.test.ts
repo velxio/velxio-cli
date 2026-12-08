@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkAutoload, checkSums } from '../scripts/smoke-compiled.ts';
+import { checkAutoload, checkLintAsks, checkSums } from '../scripts/smoke-compiled.ts';
 
 const CLI = path.join(import.meta.dir, '..', 'src', 'cli.ts');
 
@@ -33,6 +33,10 @@ describe('the compiled-binary smoke', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('the lint check asks the stub about a board no built-in list has, and --offline does not', async () => {
+    expect(await checkLintAsks([process.execPath, '--no-env-file', CLI])).toEqual([]);
   });
 
   test('SHA256SUMS must list every asset with its hash', () => {
