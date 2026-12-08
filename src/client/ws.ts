@@ -276,7 +276,8 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         r.welcome(msg, opts.cliVersion);
         if (opts.projectSummary) r.project(opts.projectSummary);
         const warnings = Array.isArray(msg.warnings) ? msg.warnings : [];
-        for (const w of warnings) r.warning(asWarning(w), 'server');
+        // An entry that is not an object (null, a string) carries nothing to show.
+        for (const w of warnings) if (w && typeof w === 'object') r.warning(asWarning(w), 'server');
         const serverSaidOutdated = warnings.some((w) => w?.code === 'cli_outdated');
         if (!serverSaidOutdated && msg.min_cli_version && semverLess(opts.cliVersion, msg.min_cli_version)) {
           r.warning({ code: 'cli_outdated', message: `this CLI is ${opts.cliVersion}; the server wants at least ${msg.min_cli_version}` }, 'cli');
@@ -416,6 +417,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         msg = JSON.parse(data) as ServerMessage;
       } catch {
         r.warning({ code: 'bad_frame', message: 'unparseable text frame from the server' }, 'cli');
+        return;
+      }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        r.warning({ code: 'bad_frame', message: 'a text frame from the server is not a JSON object' }, 'cli');
         return;
       }
       onServerMessage(msg);

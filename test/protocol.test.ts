@@ -490,7 +490,7 @@ describe('frames the CLI must survive', () => {
         send({ t: 'warning', code: 'engine_hint' });
         send({ t: 'warning', code: 'serial_dropped', message: null });
       },
-      { ...WELCOME, warnings: [{ code: 'welcome_note' }] },
+      { ...WELCOME, warnings: [{ code: 'welcome_note' }, null, 'text'] },
     );
     try {
       const out = capture();
@@ -508,6 +508,28 @@ describe('frames the CLI must survive', () => {
         ['engine_hint', 'engine_hint'],
         ['serial_dropped', 'serial_dropped'],
       ]);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('a text frame that is not a JSON object (null, a number, a string, an array) is skipped with a warning', async () => {
+    const srv = fakeServer((ws, msg, _state, send) => {
+      if (msg.t === 'hello') send(WELCOME);
+      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_n1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_n1' });
+      else if (msg.t === 'blobs.done') {
+        for (const raw of ['null', '42', '"text"', '[]']) ws.send(raw);
+        send({ t: 'run.end', status: 'passed', reason: 'plan_complete', exit_code: 0, sim_ms: 100, wall_ms: 100, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_n1' });
+        ws.close(1000);
+      }
+    });
+    const out = capture();
+    try {
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      const err = out.stderrText();
+      expect(err.match(/warning: a text frame from the server is not a JSON object \[bad_frame\]\n/g)?.length).toBe(4);
+      expect(err).not.toContain('unknown frame');
+      expect(err).toContain('PASS ');
     } finally {
       srv.stop();
     }
