@@ -22,6 +22,12 @@ velxio-cli init --board arduino-uno  # writes velxio.toml + diagram.json
 velxio-cli --expect-text "READY" --timeout 5000 .
 ```
 
+> **0.2.3 is a security release.** 0.2.2 and earlier read `.env` and
+> `bunfig.toml` from the directory they were started in. Upgrade with the
+> install line above, and see
+> [the advisory](https://github.com/velxio/velxio-cli/security/advisories/GHSA-wrmf-7797-gh5q)
+> if you ran an older version inside a project you did not write.
+
 You never copy a token for your own machine: `login` asks the server for a
 code, opens the approval page and stores what it is handed. A CI job is the
 one place that still carries a secret; `velxio-cli login --ci` mints it.
