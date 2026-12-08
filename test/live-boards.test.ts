@@ -8,7 +8,8 @@ import { prepareRunAsking } from '../src/commands/boardGate.ts';
 import { runCommand } from '../src/commands/run.ts';
 import { lintCommand } from '../src/commands/lint.ts';
 import { initCommand } from '../src/commands/init.ts';
-import { USER_AGENT } from '../src/version.ts';
+import { VERSION } from '../src/version.ts';
+import { userAgent } from '../src/client/http.ts';
 import type { Output } from '../src/ui/types.ts';
 import { buildMergedImage, sampleHex } from './helpers/binaries.ts';
 import { fakeServer, WELCOME } from './helpers/fakeServer.ts';
@@ -124,8 +125,8 @@ describe('the board gate asks the server only when the built-in list refuses or 
       expect(prepared.checks).toContain(`board future-board ready on ${srv.url} (newer than the built-in list of ${BUILT_ON})`);
       expect(srv.httpRequests).toEqual([{ path: CAPABILITIES_PATH, authorization: null }]);
       // The CLI says who is calling, not "Bun/x.y.z".
-      expect(srv.userAgents).toEqual([USER_AGENT]);
-      expect(USER_AGENT).toStartWith('velxio-cli/');
+      expect(srv.userAgents).toEqual([userAgent(VERSION)]);
+      expect(srv.userAgents[0]).toMatch(/^velxio-cli\/\S+ \(\S+; \S+; (cli|action)\)$/);
     } finally {
       srv.stop();
       rmTmp(dir);
