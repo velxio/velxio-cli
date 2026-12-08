@@ -56,13 +56,20 @@ function orList(items: string[]): string {
  * (`upgrade_url`, absolute or a site path); without them (older servers, a
  * close that has no body) the CLI names No AI, Maker and Pro and
  * <server>/pricing?from=ci.
+ *
+ * `afterLogin` is the sign-in case: no token was minted, so the user signs in
+ * again after upgrading. Everywhere else the request carried a token, and a
+ * plan that lapses does not revoke it: the same token works once the plan is
+ * active (in the GitHub Action it is a repository secret, so a new login
+ * there would only mint a token nobody uses).
  */
-export function planRequiredHint(server: string, body: unknown = null): string {
+export function planRequiredHint(server: string, body: unknown = null, opts: { afterLogin?: boolean } = {}): string {
   const b = (body ?? {}) as Record<string, unknown>;
   const d = (b.detail && typeof b.detail === 'object' ? b.detail : b) as Record<string, unknown>;
   const named = Array.isArray(d.plans_with_ci) ? d.plans_with_ci.map(planLabel).filter((p): p is string => p !== null) : [];
   const url = typeof d.upgrade_url === 'string' && d.upgrade_url.trim() ? d.upgrade_url.trim() : PRICING_PATH;
-  return `CI needs ${orList(named.length ? named : PLANS_WITH_CI)}: ${siteUrl(server, url)}, then run velxio-cli login again`;
+  const then = opts.afterLogin ? ', then run velxio-cli login again' : '; this token works once the plan is active';
+  return `CI needs ${orList(named.length ? named : PLANS_WITH_CI)}: ${siteUrl(server, url)}${then}`;
 }
 
 /** FastAPI puts the reason in `detail` (a string, or the 402 body's object). */

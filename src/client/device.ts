@@ -68,7 +68,7 @@ function proRequired(server: string, body: unknown): CliError {
   return new CliError('this account has no CI entitlement', {
     exitCode: EXIT.AUTH,
     code: 'pro_required',
-    hints: [planRequiredHint(server, body)],
+    hints: [planRequiredHint(server, body, { afterLogin: true })],
   });
 }
 

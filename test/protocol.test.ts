@@ -224,7 +224,7 @@ describe('protocol walk against a fake server', () => {
   test('4401 and 4402 closes carry absolute hints; 4402 names the plans with CI', async () => {
     for (const [close, hint] of [
       [4401, 'check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci'],
-      [4402, 'CI needs No AI, Maker or Pro: SERVER/pricing?from=ci, then run velxio-cli login again'],
+      [4402, 'CI needs No AI, Maker or Pro: SERVER/pricing?from=ci; this token works once the plan is active'],
     ] as const) {
       const srv = fakeServer(() => {}, { closeOnOpen: [close, 'refused'] });
       const out = capture();
@@ -270,8 +270,8 @@ describe('protocol walk against a fake server', () => {
     const cases: Array<[string, () => Response, number, string]> = [
       ['revoked token', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, 'error (auth): authentication failed (Invalid or revoked Velxio CI token)'],
       ['plan not entitled', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker' } }), 3, 'plan not entitled to CI (pro_required)'],
-      ['plan not entitled, hint', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker', upgrade_url: '/pricing?from=ci' } }), 3, '  hint: CI needs No AI, Maker or Pro: SERVER/pricing?from=ci, then run velxio-cli login again\n'],
-      ['plan not entitled, L15 body', json(402, { detail: { error: 'pro_required', plans_with_ci: ['maker', 'pro'], upgrade_url: 'https://velxio.dev/pricing?from=ci' } }), 3, '  hint: CI needs Maker or Pro: https://velxio.dev/pricing?from=ci, then run velxio-cli login again\n'],
+      ['plan not entitled, hint', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker', upgrade_url: '/pricing?from=ci' } }), 3, '  hint: CI needs No AI, Maker or Pro: SERVER/pricing?from=ci; this token works once the plan is active\n'],
+      ['plan not entitled, L15 body', json(402, { detail: { error: 'pro_required', plans_with_ci: ['maker', 'pro'], upgrade_url: 'https://velxio.dev/pricing?from=ci' } }), 3, '  hint: CI needs Maker or Pro: https://velxio.dev/pricing?from=ci; this token works once the plan is active\n'],
       ['revoked token, hint', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, '  hint: check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci\n'],
       ['CI disabled', json(200, { plan: 'pro', ci_enabled: false }), 5, 'error (ci_disabled): CI is disabled on'],
       ['valid token, socket refused', json(200, { plan: 'pro', ci_enabled: true }), 5, 'refused the CI socket although the token is valid'],
