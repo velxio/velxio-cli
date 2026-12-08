@@ -78,9 +78,12 @@ export function describeClose(code: number, reason: string): string {
  * the CLI substitutes its own --timeout-exit-code; a cancel the user asked
  * for is 130 whatever the row says. `limit` (the run reached the server's
  * wall-clock ceiling, reason `wall_limit`) is 43 even when the frame carries
- * no integer, and --timeout-exit-code never touches it.
+ * no integer, and --timeout-exit-code never touches it. A frame without a
+ * status is an error (5); a status this CLI does not know keeps the integer.
  */
 export function exitCodeForEnd(end: Pick<RunEnd, 'status' | 'reason' | 'exit_code'>, opts: { timeoutExitCode: number; cancelledByUser: boolean }): number {
+  // No status: the tty head says ERROR, so the process must not exit green on the frame's integer.
+  if (typeof end.status !== 'string') return EXIT.SERVER;
   if (end.status === 'timeout') return opts.timeoutExitCode;
   if (end.status === 'cancelled' && opts.cancelledByUser) return EXIT.INTERRUPT;
   switch (end.status) {

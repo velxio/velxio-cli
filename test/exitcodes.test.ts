@@ -50,6 +50,16 @@ describe('exit codes', () => {
     expect(EXIT.LIMIT).toBe(43);
   });
 
+  test('run.end without a status is an error (exit 5) whatever its integer says; an unknown status keeps the integer', () => {
+    const o = { timeoutExitCode: 42, cancelledByUser: false };
+    type End = Parameters<typeof exitCodeForEnd>[0];
+    expect(exitCodeForEnd({ reason: 'engine_gone', exit_code: 0 } as unknown as End, o)).toBe(5);
+    expect(exitCodeForEnd({ status: null, reason: 'engine_gone', exit_code: 0 } as unknown as End, o)).toBe(5);
+    expect(exitCodeForEnd({ status: 7, exit_code: 0 } as unknown as End, o)).toBe(5);
+    // A status this CLI does not know yet (a newer server) still carries the server's integer.
+    expect(exitCodeForEnd({ status: 'quarantined', reason: 'x', exit_code: 7 } as unknown as End, o)).toBe(7);
+  });
+
   test('token resolution: flag > VELXIO_CLI_TOKEN > VELXIO_CI_TOKEN; malformed and missing are exit 3', () => {
     const good = 'vlxci_' + 'a'.repeat(40);
     const other = 'vlxci_' + 'b'.repeat(40);

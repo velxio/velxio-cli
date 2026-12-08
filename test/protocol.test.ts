@@ -535,6 +535,31 @@ describe('frames the CLI must survive', () => {
     }
   });
 
+  test('a run.end without status, reason or numbers: ERROR, exit 5, "-" for each number (never NaN or undefined)', async () => {
+    const cases: Array<[Record<string, unknown>, string, number]> = [
+      [{ reason: 'engine_gone', exit_code: 0 }, 'ERROR (engine_gone) in - simulated (- wall) · billed - · exit 5', 5],
+      [{ status: 'limit', exit_code: 43, sim_ms: 4200, wall_ms: 300_000, billed_ms: 4000 }, 'LIMIT (wall_limit) in 4.20 s simulated (300.0 s wall) · billed 4 s · exit 43', 43],
+      [{ status: 'failed', exit_code: 1, sim_ms: 'soon', wall_ms: null, billed_ms: Number.NaN }, 'FAIL in - simulated (- wall) · billed - · exit 1', 1],
+    ];
+    for (const [end, line, code] of cases) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send(WELCOME);
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_e1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_e1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.end', ...end });
+          ws.close(1000);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(code);
+        expect(out.stderrText().trim().split('\n').pop()).toBe(line);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
   test('a serial frame without data is skipped with one warning; the good chunks still print', async () => {
     const srv = walk((send) => {
       send({ t: 'serial', board_id: 'uno', data_b64: b64('before '), sim_us: 1 });
