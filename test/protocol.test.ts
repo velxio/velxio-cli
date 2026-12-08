@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startSession, sha256Hex, type RunRequest } from '../src/client/ws.ts';
+import { CONNECT_TIMEOUT_MS, startSession, sha256Hex, type RunRequest } from '../src/client/ws.ts';
 import { TtyRenderer } from '../src/ui/tty.ts';
 import { JsonRenderer } from '../src/ui/json.ts';
 import type { Output } from '../src/ui/types.ts';
@@ -584,9 +584,35 @@ describe('frames the CLI must survive', () => {
     const out = capture();
     try {
       const done = startSession(request(), { ...base, server, connectTimeoutMs: 300, renderer: new TtyRenderer(out) }).done;
-      const result = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r('still waiting after 5 s'), 5000))]);
+      // Under Bun's 5 s per-test limit, so a regression fails on this assertion, not on a timeout.
+      const result = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r('still waiting after 3 s'), 3000))]);
       expect(result).toBe(5);
       expect(out.stderrText()).toContain(`error (connect): ${server} did not complete the WebSocket upgrade within 0.3 s\n`);
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  test('the connect timer is armed at 20 s when no connectTimeoutMs is given', async () => {
+    expect(CONNECT_TIMEOUT_MS).toBe(20_000);
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    // startSession arms the connect timer synchronously; record the delay it asks for.
+    globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout;
+    let session: ReturnType<typeof startSession>;
+    try {
+      session = startSession(request(), { ...base, server: `http://127.0.0.1:${silent.port}`, renderer: new TtyRenderer(capture()) });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    try {
+      expect(delays).toContain(20_000);
+      session.cancel();
+      expect(await session.done).toBe(130);
     } finally {
       silent.stop(true);
     }

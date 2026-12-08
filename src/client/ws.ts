@@ -51,6 +51,9 @@ export interface Session {
   cancel(): void;
 }
 
+/** From the start of the upgrade until the socket opens. */
+export const CONNECT_TIMEOUT_MS = 20_000;
+
 type Phase = 'connecting' | 'hello' | 'welcomed' | 'accepted' | 'uploading' | 'running' | 'ended';
 
 export function sha256Hex(bytes: Uint8Array): string {
@@ -118,7 +121,7 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   ws.binaryType = 'arraybuffer';
   // The welcome and idle timers start when the socket opens; an upgrade
   // that is accepted and never answered would otherwise wait for ever.
-  const connectMs = opts.connectTimeoutMs ?? 20_000;
+  const connectMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   connectTimer = setTimeout(() => {
     connectTimer = null;
     if (finished || phase !== 'connecting') return;
