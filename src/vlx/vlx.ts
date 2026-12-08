@@ -1,4 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from '../config/text.ts';
 import { isReady, notRunnableHints, waitingFor, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 
 /**
@@ -35,7 +36,7 @@ export interface VlxAnalysis {
 export function parseVlx(text: string, file = 'project.vlx'): VlxPayload {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(stripBom(text));
   } catch (err) {
     throw configError(`${file}: not valid JSON (${(err as Error).message})`);
   }
@@ -68,6 +69,16 @@ export function parseVlx(text: string, file = 'project.vlx'): VlxPayload {
 }
 
 export function analyseVlx(payload: VlxPayload, file = 'project.vlx', table: BoardTable = SNAPSHOT_TABLE): VlxAnalysis {
+  // run.create carries firmware for one board, and the runner page fails
+  // load_failed on any placed board without firmware: refuse it here, before
+  // the queue. One firmware per board (a [firmware] table) comes in 0.3.0.
+  if (payload.boards.length > 1) {
+    throw configError(
+      `${file} has ${payload.boards.length} boards (${payload.boards.map((b) => `${b.id} ${b.boardKind}`).join(', ')}); this CLI sends firmware for one board, and projects with more than one board need velxio-cli 0.3.0 and a [firmware] table`,
+      ['until then, keep one board in the project and export it again'],
+      'multi_board',
+    );
+  }
   const warnings: Warning[] = [];
   const stale = table.isStale();
   const boards: VlxBoard[] = payload.boards.map((b) => {

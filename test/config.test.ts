@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { parseVelxioToml } from '../src/config/velxioToml.ts';
 import { parseWokwiToml } from '../src/config/wokwiToml.ts';
-import { resolveProject } from '../src/config/resolve.ts';
+import { resolveProject, type ResolveFlags } from '../src/config/resolve.ts';
 import { CliError } from '../src/errors.ts';
 import { rmTmp, tmpProject, UNO_DIAGRAM } from './helpers/tmp.ts';
 import { thrown } from './helpers/thrown.ts';
+import { WINDOWS_ENCODINGS, windowsBytes } from './helpers/windows.ts';
 
 describe('velxio.toml', () => {
   test('parses the documented keys', () => {
@@ -189,5 +190,180 @@ describe('resolveProject precedence', () => {
     } finally {
       rmTmp(dir);
     }
+  });
+});
+
+describe('files saved by Windows tools', () => {
+  test('a velxio.toml or wokwi.toml with a UTF-8 BOM, or in UTF-16 LE or BE, parses', () => {
+    // A BOM used to be "only letter, numbers, dashes and underscores are
+    // allowed in keys", with the invisible character under the caret.
+    for (const enc of WINDOWS_ENCODINGS) {
+      const dir = tmpProject({
+        'velxio.toml': windowsBytes('# é\n[velxio]\nversion = 1\nboard = "arduino-uno"\nfirmware = "build/a.hex"\n', enc),
+        'diagram.json': UNO_DIAGRAM,
+      });
+      const wdir = tmpProject({ 'wokwi.toml': windowsBytes('[wokwi]\nversion = 1\nfirmware = "build/b.bin"\n', enc), 'diagram.json': UNO_DIAGRAM });
+      try {
+        const p = resolveProject(dir);
+        expect(p.board).toBe('arduino-uno');
+        expect(p.firmware?.path).toBe(`${dir}/build/a.hex`);
+        expect(p.warnings).toEqual([]);
+        expect(resolveProject(wdir).firmware?.path).toBe(`${wdir}/build/b.bin`);
+      } finally {
+        rmTmp(dir);
+        rmTmp(wdir);
+      }
+    }
+  });
+
+  test('a backslash path in double quotes is refused with the fix, never read as a control character', () => {
+    // "build\firmware.hex" parses to a form feed: lint used to look for
+    // <dir>/build<FF>irmware.hex and answer "firmware not found".
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "build\\firmware.hex"\n', 'diagram.json': UNO_DIAGRAM });
+    try {
+      const e = thrown(() => resolveProject(dir));
+      expect(e.exitCode).toBe(2);
+      expect(e.message).toBe('velxio.toml: [velxio] firmware = "build\\firmware.hex": inside double quotes a backslash starts an escape, so \\f is read as a control character, not as part of the path');
+      expect(e.hints).toEqual(['use forward slashes or single quotes: firmware = "build/firmware.hex" or firmware = \'build\\firmware.hex\'']);
+    } finally {
+      rmTmp(dir);
+    }
+    // Every key that holds a path, when this run uses it, and wokwi.toml
+    // too; two escapes are both named. A broken diagram or project is named
+    // before "circuit file not found".
+    const refused = (files: Record<string, string>) => {
+      const d = tmpProject({ 'diagram.json': UNO_DIAGRAM, ...files });
+      try {
+        return thrown(() => resolveProject(d));
+      } finally {
+        rmTmp(d);
+      }
+    };
+    const two = refused({ 'velxio.toml': '[velxio]\nversion = 1\nscenario = "D:\\build\\test.yaml"\n' });
+    expect(two.message).toContain('so \\b and \\t are read as control characters');
+    expect(two.hints[0]).toContain('scenario = "D:/build/test.yaml" or scenario = \'D:\\build\\test.yaml\'');
+    for (const key of ['flasher_args', 'elf', 'diagram', 'project']) {
+      const e = refused({ 'velxio.toml': `[velxio]\nversion = 1\n${key} = "out\\new.bin"\n` });
+      expect(e.message).toStartWith(`velxio.toml: [velxio] ${key} = "out\\new.bin": inside double quotes`);
+      expect(e.hints[0]).toContain('use forward slashes or single quotes');
+    }
+    expect(refused({ 'wokwi.toml': '[wokwi]\nversion = 1\nfirmware = "build\\release\\fw.bin"\n' }).message).toContain('so \\r and \\f are read as control characters');
+    expect(refused({ 'wokwi.toml': '[wokwi]\nversion = 1\nelf = "build\\fw.elf"\n' }).hints[0]).toContain("elf = 'build\\fw.elf'");
+  });
+
+  test('a broken path this run does not use is a warning, not a refusal: 0.2.3 ran the project', () => {
+    // The GitHub Action passes --firmware or --elf from its inputs, over
+    // whatever velxio.toml says; an elf next to a firmware is never read.
+    const cases: Array<{ files: Record<string, string>; flags?: ResolveFlags; key: string; winner: string }> = [
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.hex"\nelf = "build\\fw.elf"\n' }, key: 'elf', winner: '[velxio] firmware' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "build\\firmware.hex"\n' }, flags: { firmware: 'build/firmware.hex' }, key: 'firmware', winner: '--firmware' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nflasher_args = "build\\flasher_args.json"\n' }, flags: { elf: 'a.elf' }, key: 'flasher_args', winner: '--elf' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nproject = "circuit.vlx"\ndiagram = "out\\new.json"\n', 'circuit.vlx': '{}' }, key: 'diagram', winner: '[velxio] project' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\ndiagram = "out\\new.json"\n' }, flags: { diagramFile: 'diagram.json' }, key: 'diagram', winner: '--diagram-file' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nproject = "out\\new.vlx"\n', 'circuit.vlx': '{}' }, flags: { projectFile: 'circuit.vlx' }, key: 'project', winner: '--project-file' },
+      { files: { 'velxio.toml': '[velxio]\nversion = 1\nscenario = "tests\\blink.yaml"\n' }, flags: { scenario: 'blink.yaml' }, key: 'scenario', winner: '--scenario' },
+      { files: { 'wokwi.toml': '[wokwi]\nversion = 1\nfirmware = "fw.bin"\nelf = "build\\fw.elf"\n' }, key: 'elf', winner: '[wokwi] firmware' },
+    ];
+    for (const c of cases) {
+      const dir = tmpProject({ 'diagram.json': UNO_DIAGRAM, ...c.files });
+      try {
+        const p = resolveProject(dir, c.flags);
+        const table = c.files['wokwi.toml'] ? 'wokwi' : 'velxio';
+        const file = `${table}.toml`;
+        expect(p.warnings).toHaveLength(1);
+        expect(p.warnings[0]!.code).toBe('path_escape');
+        expect(p.warnings[0]!.message).toStartWith(`${file}: [${table}] ${c.key} = "`);
+        expect(p.warnings[0]!.message).toContain(`is not used this time (${c.winner} comes first), but inside double quotes a backslash starts an escape`);
+      } finally {
+        rmTmp(dir);
+      }
+    }
+    const dir = tmpProject({ 'diagram.json': UNO_DIAGRAM, ...cases[0]!.files });
+    try {
+      expect(resolveProject(dir).warnings[0]!.message).toBe(
+        'velxio.toml: [velxio] elf = "build\\fw.elf" is not used this time ([velxio] firmware comes first), but inside double quotes a backslash starts an escape, so \\f is read as a control character; use forward slashes or single quotes: elf = "build/fw.elf" or elf = \'build\\fw.elf\'',
+      );
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('a TOML error about an escape gets the same hint; single quotes and \\\\ keep working', () => {
+    const e = thrown(() => parseVelxioToml('[velxio]\nversion = 1\nfirmware = "C:\\Users\\me\\fw.hex"\n'));
+    expect(e.message).toContain('invalid non-hex character in unicode escape');
+    expect(e.hints).toEqual(['use forward slashes or single quotes for paths ("build/firmware.hex" or \'build\\firmware.hex\'): inside double quotes a backslash starts an escape']);
+    expect(thrown(() => parseWokwiToml('[wokwi]\nversion = 1\nfirmware = "build\\apps\\fw.bin"\n')).hints[0]).toContain('use forward slashes or single quotes');
+    // A syntax error that is not about an escape gets no such hint.
+    expect(thrown(() => parseVelxioToml('[velxio]\nversion = = 1\n')).hints).toEqual([]);
+    const dir = tmpProject({
+      'velxio.toml': "[velxio]\nversion = 1\nfirmware = 'build\\firmware.hex'\nelf = \"build\\\\firmware.elf\"\n",
+      'diagram.json': UNO_DIAGRAM,
+    });
+    try {
+      const p = resolveProject(dir);
+      expect(p.firmware?.path).toBe(`${dir}/build/firmware.hex`);
+      expect(parseVelxioToml("[velxio]\nversion = 1\nelf = \"build\\\\firmware.elf\"\n").config.elf).toBe('build\\firmware.elf');
+    } finally {
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('top-level tables in velxio.toml', () => {
+  test('a [firmware] table with no other firmware needs velxio-cli 0.3.0, never ignored', () => {
+    // 0.3.0's one-firmware-per-board table. Ignored, it would run the
+    // project with no firmware.
+    for (const text of [
+      '[velxio]\nversion = 1\n[firmware]\nuno = "build/uno.hex"\nesp = "build/esp.bin"\n',
+      '[velxio]\nversion = 1\n[[firmware]]\nboard = "esp"\n',
+      'firmware.uno = "build/uno.hex"\n[velxio]\nversion = 1\n',
+    ]) {
+      expect(parseVelxioToml(text)).toMatchObject({ firmwareTable: true, warnings: [] });
+      const dir = tmpProject({ 'velxio.toml': text, 'diagram.json': UNO_DIAGRAM });
+      try {
+        const e = thrown(() => resolveProject(dir));
+        expect(e.code).toBe('feature_unsupported');
+        expect(e.exitCode).toBe(2);
+        expect(e.message).toMatch(/^velxio\.toml: the \[firmware\] table \(one firmware per board\) needs velxio-cli 0\.3\.0; this is velxio-cli \d+\.\d+\.\d+/);
+        expect(e.hints).toEqual(['for a single board, set firmware = "<file>" under [velxio] instead']);
+      } finally {
+        rmTmp(dir);
+      }
+    }
+  });
+
+  test('next to a firmware from [velxio] or a flag, a [firmware] table is named in a warning', () => {
+    // 0.3.0 sends [velxio] firmware for the primary board too, so this run
+    // is the one 0.3.0 would make for a single board.
+    const dir = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\nfirmware = "build/a.hex"\n[[firmware]]\nboard = "esp"\n', 'diagram.json': UNO_DIAGRAM });
+    const bare = tmpProject({ 'velxio.toml': '[velxio]\nversion = 1\n[firmware]\nuno = "build/uno.hex"\n', 'diagram.json': UNO_DIAGRAM });
+    try {
+      const p = resolveProject(dir);
+      expect(p.firmware?.origin).toBe('[velxio] firmware');
+      expect(p.warnings).toHaveLength(1);
+      expect(p.warnings[0]!.code).toBe('feature_ignored');
+      expect(p.warnings[0]!.message).toMatch(
+        /^velxio\.toml: the \[firmware\] table \(one firmware per board\) needs velxio-cli 0\.3\.0; this is velxio-cli \S+, so it is ignored and the firmware comes from \[velxio\] firmware$/,
+      );
+      const flagged = resolveProject(bare, { firmware: 'fw.hex' });
+      expect(flagged.firmware?.origin).toBe('--firmware');
+      expect(flagged.warnings.map((w) => w.code)).toEqual(['feature_ignored']);
+      expect(flagged.warnings[0]!.message).toEndWith('so it is ignored and the firmware comes from --firmware');
+    } finally {
+      rmTmp(dir);
+      rmTmp(bare);
+    }
+  });
+
+  test('any other table, or a key above [velxio], is named in a warning', () => {
+    const { config, warnings } = parseVelxioToml('board = "esp32-s3"\n[velxio]\nversion = 1\n[simulation]\nspeed = 2\n[[extra]]\na = 1\n');
+    expect(config.board).toBeUndefined();
+    expect(warnings).toEqual([
+      { code: 'unknown_key', message: 'velxio.toml: board comes before any [table] line, so it is not part of [velxio]; ignored' },
+      { code: 'unknown_key', message: 'velxio.toml: [simulation] is not a table this CLI knows; ignored' },
+      { code: 'unknown_key', message: 'velxio.toml: [extra] is not a table this CLI knows; ignored' },
+    ]);
+    // A top-level firmware that is not a table is not the 0.3.0 table.
+    expect(parseVelxioToml('firmware = "a.hex"\n[velxio]\nversion = 1\n').warnings[0]?.message).toBe('velxio.toml: firmware comes before any [table] line, so it is not part of [velxio]; ignored');
   });
 });

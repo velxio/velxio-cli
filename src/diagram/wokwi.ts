@@ -1,4 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from '../config/text.ts';
 import { isKnownPartType, isReady, LIMITS, notRunnableHints, waitingFor, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 
 /**
@@ -48,7 +49,7 @@ function isPseudoPart(id: string): boolean {
 export function parseDiagram(text: string, file = 'diagram.json'): WokwiDiagram {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = JSON.parse(stripBom(text));
   } catch (err) {
     throw configError(`${file}: not valid JSON (${(err as Error).message})`);
   }
@@ -132,6 +133,37 @@ export function analyseDiagram(diagram: WokwiDiagram, file = 'diagram.json', tab
     ]);
   }
   return { boards, partIds, warnings };
+}
+
+/**
+ * The board a Wokwi diagram runs on. The runner page imports the diagram with
+ * Velxio's Wokwi importer, which places the first board part only: later
+ * boards stay off the canvas and their wires connect to nothing. So
+ * `velxio.toml`'s `board` may name the first board and no other (any other
+ * used to end `load_failed` after the queue), and extra boards are a warning
+ * that says what really runs.
+ */
+export function pickWokwiBoard<B extends { id: string; kind: string }>(boards: B[], wanted: string | null, file = 'diagram.json'): { primary: B; warnings: Warning[] } {
+  const first = boards[0]!;
+  const label = (b: B) => `"${b.id}" (${b.kind})`;
+  if (wanted && first.kind !== wanted) {
+    const match = boards.find((b) => b.kind === wanted);
+    if (!match) {
+      throw configError(`velxio.toml says board = "${wanted}" but ${file} has ${boards.map((b) => `${b.id} (${b.kind})`).join(', ')}`);
+    }
+    throw configError(
+      `velxio.toml says board = "${wanted}", which is ${file}'s board ${label(match)}, but only the first board of a Wokwi diagram is simulated, and that is ${label(first)}`,
+      [`to simulate "${match.id}", move it before "${first.id}" in the parts list of ${file}`],
+      'multi_board',
+    );
+  }
+  const rest = boards.slice(1);
+  const warnings: Warning[] = [];
+  if (rest.length > 0) {
+    const left = rest.length === 1 ? `${label(rest[0]!)} is left out, and so are its wires` : `${rest.map(label).join(', ')} are left out, and so are their wires`;
+    warnings.push({ code: 'multi_board', message: `${file}: only the first board of a Wokwi diagram is simulated, ${label(first)}; ${left}` });
+  }
+  return { primary: first, warnings };
 }
 
 function describeBoardWarning(code: string): string {

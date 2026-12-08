@@ -1,5 +1,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError, type Warning } from '../errors.ts';
+import { stripBom } from './text.ts';
+import { tomlErrorHints } from './tomlPath.ts';
 
 /**
  * `[velxio]` table. The key names are the VS Code extension's
@@ -19,13 +21,25 @@ export interface VelxioConfig {
 }
 
 const STRING_KEYS = ['board', 'firmware', 'flasher_args', 'elf', 'diagram', 'project', 'scenario', 'language'] as const;
+/** Top-level tables this CLI reads; any other is named, never dropped in silence. */
+const TABLES: readonly string[] = ['velxio', 'chip'];
 
-export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[] } {
+function isTable(v: unknown): boolean {
+  return typeof v === 'object' && v !== null && !(v instanceof Date);
+}
+
+/**
+ * `firmwareTable` says the file has velxio-cli 0.3.0's `[firmware]` table
+ * (one firmware per board); resolveProject decides whether this run can do
+ * without it. Path values are checked there too, on the value a run uses.
+ */
+export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: VelxioConfig; warnings: Warning[]; firmwareTable: boolean } {
   let doc: Record<string, unknown>;
   try {
-    doc = parseToml(text) as Record<string, unknown>;
+    doc = parseToml(stripBom(text)) as Record<string, unknown>;
   } catch (err) {
-    throw configError(`${file}: ${(err as Error).message}`);
+    const message = (err as Error).message;
+    throw configError(`${file}: ${message}`, tomlErrorHints(message));
   }
   const table = doc.velxio;
   if (!table || typeof table !== 'object' || Array.isArray(table)) {
@@ -36,6 +50,22 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
     throw configError(`${file}: [velxio] version must be 1 (got ${JSON.stringify(t.version ?? null)})`);
   }
   const warnings: Warning[] = [];
+  let firmwareTable = false;
+  for (const name of Object.keys(doc)) {
+    if (TABLES.includes(name)) continue;
+    const v = doc[name];
+    const tables = Array.isArray(v) ? v.length > 0 && v.every(isTable) : isTable(v);
+    if (name === 'firmware' && tables) {
+      firmwareTable = true;
+      continue;
+    }
+    warnings.push({
+      code: 'unknown_key',
+      message: tables
+        ? `${file}: [${name}] is not a table this CLI knows; ignored`
+        : `${file}: ${name} comes before any [table] line, so it is not part of [velxio]; ignored`,
+    });
+  }
   const config: VelxioConfig = { version: 1, chips: [] };
   for (const key of STRING_KEYS) {
     const v = t[key];
@@ -66,5 +96,5 @@ export function parseVelxioToml(text: string, file = 'velxio.toml'): { config: V
       });
     }
   }
-  return { config, warnings };
+  return { config, warnings, firmwareTable };
 }
