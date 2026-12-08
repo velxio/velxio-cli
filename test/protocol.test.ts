@@ -221,11 +221,58 @@ describe('protocol walk against a fake server', () => {
     expect(out2.stderrText()).toContain('cannot connect to http://127.0.0.1:1');
   });
 
+  test('4401 and 4402 closes carry absolute hints; 4402 names the plans with CI', async () => {
+    for (const [close, hint] of [
+      [4401, 'check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci'],
+      [4402, 'CI needs No AI, Maker or Pro: SERVER/pricing?from=ci, then run velxio-cli login again'],
+    ] as const) {
+      const srv = fakeServer(() => {}, { closeOnOpen: [close, 'refused'] });
+      const out = capture();
+      try {
+        expect(await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out, true) }).done).toBe(3);
+        expect(out.stderrText()).toContain(`  hint: ${hint.replace('SERVER', srv.url)}\n`);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
+  test('-q keeps the final verdict line on stderr (and only it), stdout stays serial only', async () => {
+    const ends: Array<[Record<string, unknown>, number, string]> = [
+      [{ status: 'passed', reason: 'plan_complete', exit_code: 0 }, 0, 'PASS in 0.10 s simulated'],
+      [{ status: 'failed', reason: 'fail_text', reason_detail: 'saw "PANIC"', exit_code: 1 }, 1, 'FAIL (fail_text) saw "PANIC" · in 0.10 s simulated'],
+      [{ status: 'limit', reason: 'wall_limit' }, 43, 'LIMIT (wall_limit) in 0.10 s simulated'],
+    ];
+    for (const [end, exit, head] of ends) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send({ ...WELCOME, warnings: [{ code: 'note', message: 'a welcome warning' }] });
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_q1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_q1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
+          send({ t: 'serial', board_id: 'uno', data_b64: b64('hi\n'), sim_us: 1 });
+          send({ t: 'run.end', ...end, sim_ms: 100, wall_ms: 200, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_q1' });
+          ws.close(1000);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out, true) }).done).toBe(exit);
+        expect(out.stdoutText()).toBe('hi\n');
+        expect(out.stderrText()).toBe(`${head} (0.2 s wall) · billed 1 s · ${srv.url}/account/ci#r_q1 · exit ${exit}\n`);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
   test('an upgrade refused with HTTP 403 (uvicorn close before accept) is diagnosed through GET /whoami', async () => {
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => () => Response.json(body, { status, headers });
     const cases: Array<[string, () => Response, number, string]> = [
       ['revoked token', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, 'error (auth): authentication failed (Invalid or revoked Velxio CI token)'],
       ['plan not entitled', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker' } }), 3, 'plan not entitled to CI (pro_required)'],
+      ['plan not entitled, hint', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker', upgrade_url: '/pricing?from=ci' } }), 3, '  hint: CI needs No AI, Maker or Pro: SERVER/pricing?from=ci, then run velxio-cli login again\n'],
+      ['plan not entitled, L15 body', json(402, { detail: { error: 'pro_required', plans_with_ci: ['maker', 'pro'], upgrade_url: 'https://velxio.dev/pricing?from=ci' } }), 3, '  hint: CI needs Maker or Pro: https://velxio.dev/pricing?from=ci, then run velxio-cli login again\n'],
+      ['revoked token, hint', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, '  hint: check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci\n'],
       ['CI disabled', json(200, { plan: 'pro', ci_enabled: false }), 5, 'error (ci_disabled): CI is disabled on'],
       ['valid token, socket refused', json(200, { plan: 'pro', ci_enabled: true }), 5, 'refused the CI socket although the token is valid'],
       ['rate limited', json(429, { detail: 'slow down' }, { 'Retry-After': '60' }), 5, 'error (rate_limited): rate limited by the server'],
@@ -236,7 +283,7 @@ describe('protocol walk against a fake server', () => {
       try {
         const code = await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out) }).done;
         expect({ label, code }).toEqual({ label, code: exit });
-        expect(out.stderrText()).toContain(text);
+        expect(out.stderrText()).toContain(text.replace('SERVER', srv.url));
         expect(srv.httpRequests).toEqual([{ path: '/api/pro/ci/whoami', authorization: `Bearer ${TOKEN}` }]);
       } finally {
         srv.stop();

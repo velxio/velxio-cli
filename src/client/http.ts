@@ -14,6 +14,57 @@ export function userAgent(cliVersion: string, env: NodeJS.ProcessEnv = process.e
   return `velxio-cli/${cliVersion} (${os.platform()}; ${os.arch()}; ${source})`;
 }
 
+/** A site path ("/account/ci") or a full URL, made absolute against the configured server. */
+export function siteUrl(server: string, u: string): string {
+  try {
+    return new URL(u, server).toString();
+  } catch {
+    return u;
+  }
+}
+
+/** The hint under a refused token (HTTP 401, close 4401). */
+export function tokenRefusedHint(server: string): string {
+  return `check VELXIO_CLI_TOKEN, or mint a new token at ${siteUrl(server, '/account/ci')}`;
+}
+
+const PLAN_LABELS: Record<string, string> = { no_ai: 'No AI', maker: 'Maker', pro: 'Pro' };
+const PLANS_WITH_CI = ['No AI', 'Maker', 'Pro'];
+const PRICING_PATH = '/pricing?from=ci';
+
+/** A `plans_with_ci` entry: a plan id ("no_ai"), a label ("No AI"), or {label|name|id}. */
+function planLabel(p: unknown): string | null {
+  if (typeof p === 'string') {
+    const s = p.trim();
+    return s ? (PLAN_LABELS[s.toLowerCase()] ?? s) : null;
+  }
+  if (p && typeof p === 'object') {
+    const o = p as Record<string, unknown>;
+    for (const key of ['label', 'name']) if (typeof o[key] === 'string' && (o[key] as string).trim()) return (o[key] as string).trim();
+    return planLabel(o.id);
+  }
+  return null;
+}
+
+function orList(items: string[]): string {
+  return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} or ${items[items.length - 1]}`;
+}
+
+/**
+ * The hint under a plan without CI (HTTP 402, close 4402). The 402 body may
+ * name the plans that include CI (`plans_with_ci`) and where to get one
+ * (`upgrade_url`, absolute or a site path); without them (older servers, a
+ * close that has no body) the CLI names No AI, Maker and Pro and
+ * <server>/pricing?from=ci.
+ */
+export function planRequiredHint(server: string, body: unknown = null): string {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const d = (b.detail && typeof b.detail === 'object' ? b.detail : b) as Record<string, unknown>;
+  const named = Array.isArray(d.plans_with_ci) ? d.plans_with_ci.map(planLabel).filter((p): p is string => p !== null) : [];
+  const url = typeof d.upgrade_url === 'string' && d.upgrade_url.trim() ? d.upgrade_url.trim() : PRICING_PATH;
+  return `CI needs ${orList(named.length ? named : PLANS_WITH_CI)}: ${siteUrl(server, url)}, then run velxio-cli login again`;
+}
+
 /** FastAPI puts the reason in `detail` (a string, or the 402 body's object). */
 function errorDetail(body: unknown): string {
   const b = (body ?? {}) as Record<string, unknown>;
@@ -42,17 +93,18 @@ export async function apiGet(server: string, pathname: string, token: string | n
     });
   }
   if (res.status === 401 || res.status === 402) {
-    let detail = '';
+    let body: unknown = null;
     try {
-      detail = errorDetail(await res.json());
+      body = await res.json();
     } catch {
       // no body
     }
+    const detail = errorDetail(body);
     const suffix = detail ? ` (${detail})` : '';
     throw new CliError(res.status === 401 ? `authentication failed${suffix}` : `plan not entitled to CI${suffix}`, {
       exitCode: EXIT.AUTH,
       code: 'auth',
-      hints: res.status === 402 ? ['CI minutes need the Maker plan or above: /pricing?from=ci'] : ['check VELXIO_CLI_TOKEN, or mint a new token at /account/ci'],
+      hints: res.status === 402 ? [planRequiredHint(server, body)] : [tokenRefusedHint(server)],
     });
   }
   if (!res.ok) {

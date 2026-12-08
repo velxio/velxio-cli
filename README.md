@@ -45,7 +45,7 @@ PASS in 0.41 s simulated (1.2 s wall) · billed 1 s · https://velxio.dev/accoun
 ```
 
 Serial bytes go to stdout untouched; status lines go to stderr. `--json`
-prints one object per line instead; `-q` keeps only serial and errors.
+prints one object per line instead; `-q` keeps only serial, errors and the final verdict line.
 
 ## Commands
 

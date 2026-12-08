@@ -6,7 +6,7 @@ import { wsUrl } from '../credentials.ts';
 import { BLOB_CHUNK_BYTES, SUBPROTOCOL, WS_PATH, type ClientMessage, type RunCreate, type ScreenshotMsg, type ServerMessage } from '../protocol/messages.ts';
 import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../protocol/exitCodes.ts';
 import { diagnoseRefusedSocket } from './handshake.ts';
-import { userAgent } from './http.ts';
+import { planRequiredHint, tokenRefusedHint, userAgent } from './http.ts';
 import type { ScreenshotSpec } from '../scenario/scenario.ts';
 import type { ProjectSummary, Renderer } from '../ui/types.ts';
 
@@ -448,8 +448,8 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
     if (phase === 'connecting' || phase === 'hello' || phase === 'welcomed') {
       const code = exitCodeForClose(ev.code);
       const hints: string[] = [];
-      if (ev.code === 4401) hints.push('check VELXIO_CLI_TOKEN, or mint a new token at /account/ci');
-      if (ev.code === 4402) hints.push('CI minutes need the Maker plan or above: /pricing?from=ci');
+      if (ev.code === 4401) hints.push(tokenRefusedHint(opts.server));
+      if (ev.code === 4402) hints.push(planRequiredHint(opts.server));
       r.error(describeClose(ev.code, ev.reason), hints, ev.code === 4401 || ev.code === 4402 ? 'auth' : 'connect', code);
       finish(code);
       return;

@@ -4,7 +4,8 @@ import { fmtMinutes, fmtSimMs, fmtSimUs, type Output, type ProjectSummary, type 
 
 /**
  * Human transcript. Serial bytes go to stdout untouched; everything else is
- * a status line on stderr. `quiet` keeps only serial and errors.
+ * a status line on stderr. `quiet` keeps only serial, errors and the final
+ * verdict line (a wrapper still learns PASS or FAIL and the run URL).
  */
 export class TtyRenderer implements Renderer {
   readonly json = false;
@@ -88,7 +89,7 @@ export class TtyRenderer implements Renderer {
     const when = e.status === 'timeout' ? `after ${fmtSimMs(e.sim_ms)} simulated` : `in ${fmtSimMs(e.sim_ms)} simulated`;
     const billed = `billed ${Math.round(e.billed_ms / 1000)} s`;
     const url = e.run_url ? ` · ${e.run_url}` : '';
-    this.line(`${head}${detail} ${when} (${(e.wall_ms / 1000).toFixed(1)} s wall) · ${billed}${url} · exit ${exitCode}`);
+    this.out.stderr(`${head}${detail} ${when} (${(e.wall_ms / 1000).toFixed(1)} s wall) · ${billed}${url} · exit ${exitCode}\n`);
   }
 
   rejected(r: RunRejected, exitCode: number): void {

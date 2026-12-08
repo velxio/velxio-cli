@@ -218,7 +218,32 @@ describe('velxio-cli login (device flow, PROTOCOL.md 1.7)', () => {
     try {
       expect(await login({}, s, c)).toBe(EXIT.AUTH);
       expect(c.stderr()).toContain('pro_required');
-      expect(c.stderr()).toContain('/pricing?from=ci');
+      expect(c.stderr()).toContain(`  hint: CI needs No AI, Maker or Pro: ${s.url}/pricing?from=ci, then run velxio-cli login again\n`);
+    } finally {
+      s.stop();
+      c.cleanup();
+    }
+  });
+
+  test('402 with the plans and an upgrade URL in its body: the hint names them, absolute, at the poll and at the device step', async () => {
+    const detail = { feature: 'ci', required_plan: 'maker', plans_with_ci: ['no_ai', 'maker', { id: 'pro', label: 'Pro' }], upgrade_url: '/pricing?from=ci&plan=no_ai' };
+    for (const opts of [{ polls: ['pro_required'] as FakeAuthOptions['polls'] }, { deviceStatus: 402 }]) {
+      const s = serve({ ...opts, proRequiredDetail: detail });
+      const c = capture();
+      try {
+        expect(await login({}, s, c)).toBe(EXIT.AUTH);
+        expect(c.stderr()).toContain(`  hint: CI needs No AI, Maker or Pro: ${s.url}/pricing?from=ci&plan=no_ai, then run velxio-cli login again\n`);
+      } finally {
+        s.stop();
+        c.cleanup();
+      }
+    }
+    // A list the CLI does not know, and an absolute URL, are printed as sent.
+    const s = serve({ polls: ['pro_required'], proRequiredDetail: { plans_with_ci: ['maker', 'Team'], upgrade_url: 'https://pay.example.org/ci' } });
+    const c = capture();
+    try {
+      expect(await login({}, s, c)).toBe(EXIT.AUTH);
+      expect(c.stderr()).toContain('  hint: CI needs Maker or Team: https://pay.example.org/ci, then run velxio-cli login again\n');
     } finally {
       s.stop();
       c.cleanup();

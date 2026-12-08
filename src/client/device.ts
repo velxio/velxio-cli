@@ -1,6 +1,6 @@
 import { CliError, EXIT } from '../errors.ts';
 import { TOKEN_RE } from '../credentials.ts';
-import { apiPost, errorCode, errorField } from './http.ts';
+import { apiPost, errorCode, errorField, planRequiredHint } from './http.ts';
 
 /**
  * The device sign-in flow of PROTOCOL.md 1.7 (RFC 8628, trimmed): the CLI
@@ -64,11 +64,11 @@ function badServer(server: string, pathname: string, status: number, body: unkno
   return new CliError(`${server}${pathname} answered ${status}${code ? ` (${code})` : ''}`, { exitCode: EXIT.SERVER, code: 'server', hints });
 }
 
-function proRequired(): CliError {
+function proRequired(server: string, body: unknown): CliError {
   return new CliError('this account has no CI entitlement', {
     exitCode: EXIT.AUTH,
     code: 'pro_required',
-    hints: ['CI minutes need the Maker plan or above: /pricing?from=ci'],
+    hints: [planRequiredHint(server, body)],
   });
 }
 
@@ -77,7 +77,7 @@ export async function startDeviceAuth(server: string, ask: DeviceAsk, signal?: A
   const payload: Record<string, unknown> = { cli_version: ask.cliVersion, hostname: ask.hostname, purpose: ask.purpose };
   if (ask.name) payload.name = ask.name;
   const { status, body } = await apiPost(server, DEVICE_PATH, payload, ask.cliVersion, signal);
-  if (status === 402) throw proRequired();
+  if (status === 402) throw proRequired(server, body);
   if (status === 429) {
     throw new CliError(`${server} is rate limiting sign-in requests`, { exitCode: EXIT.SERVER, code: 'rate_limited', hints: ['wait a minute and run `velxio-cli login` again'] });
   }
@@ -171,7 +171,7 @@ export async function pollDeviceToken(server: string, deviceCode: string, opts: 
       throw new CliError('the sign-in was denied in the browser', { exitCode: EXIT.AUTH, code: 'access_denied', hints: ['run `velxio-cli login` again to ask for a new code'] });
     }
     if (status === 410) throw expired();
-    if (status === 402) throw proRequired();
+    if (status === 402) throw proRequired(server, body);
     throw badServer(server, TOKEN_PATH, status, body);
   }
 }
