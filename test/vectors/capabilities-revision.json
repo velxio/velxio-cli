@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "protocol": 1,
+  "boards": [
+    {"kind": "arduino-uno", "label": "Arduino Uno", "family": "avr", "engine": "avr8js", "wokwi_types": ["wokwi-arduino-uno"], "formats": ["hex"], "status": "ready", "clock": "sim", "supported_in": null, "warnings": []},
+    {"status": "planned", "kind": "vector-board", "label": "Café \"Board\" \\ tab\there € \u007f", "family": "esp32", "engine": "esp32js", "wokwi_types": [], "formats": ["esp-merged"], "clock": "sim", "supported_in": "phase-3", "warnings": ["line one\nline two"]}
+  ],
+  "unsupported_wokwi_types": {"wokwi-esp32-devkit-v1": "esp32"},
+  "formats": ["hex", "bin", "esp-merged"],
+  "steps": ["wait-serial", "delay"],
+  "limits": {"max_steps": 200, "max_firmware_bytes": 16777216},
+  "min_cli_version": "0.1.0"
+}

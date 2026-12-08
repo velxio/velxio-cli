@@ -1,79 +1,356 @@
 name: release
 
-# Tag push v* -> one Linux job cross-compiles the five targets with
-# `bun build --compile`, zips them wokwigw-style
-# (velxio-cli_v1.2.3_Linux_64bit.zip ...), writes SHA256SUMS and attaches
-# everything to the GitHub release. install.sh / install.ps1 read exactly
-# these names.
+# A release that cannot change once it is published.
 #
-# Signing (Windows SmartScreen / macOS notarization) is not wired yet.
+#   verify   the tag is vX.Y.Z on main, equals package.json and has its
+#            CHANGELOG.md section; typecheck and tests; the bundled board
+#            snapshot equals the live capabilities document; no release
+#            exists yet for the tag
+#   build    the five targets, each compiled without .env and bunfig.toml
+#            autoload; bare binaries, zips, capabilities-snapshot.json,
+#            SHA256SUMS; build provenance attestations
+#   smoke    every binary started on its own system (Linux x64 and arm64,
+#            macOS arm64 and x64, Windows x64) by scripts/smoke-compiled.ts:
+#            sums, version, the autoload checks, lint of the fixtures, a run
+#            and a login against a loopback stub, the installer
+#   draft    a DRAFT release with the assets of this run and the notes
+#   publish  behind the `release` environment (a required reviewer): checks
+#            that the draft still holds exactly the built files, then
+#            publishes it
+#
+# Nothing here overwrites an asset or edits a published release. A broken
+# release is fixed by the next patch version, never by new bytes under the
+# same tag. Every job builds or checks the one commit `verify` resolved.
+#
+# Triggers: a v* tag (only admins can create one, a ruleset on the
+# repository); or by hand, started FROM the tag ("Use workflow from: Tags:
+# vX.Y.Z"), to retry it, with allow_stale_snapshot as the emergency override
+# of the snapshot gate (the `release` environment only deploys v* tags);
+# or by hand as a dry run of a branch, which stops after the smoke.
+#
+# Signing (Windows SmartScreen, macOS notarization) is not wired.
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, vX.Y.Z. Start the workflow from that tag, unless dry_run'
+        required: true
+        type: string
+      allow_stale_snapshot:
+        description: 'Emergency: release even if the bundled board snapshot differs from the live document or the document cannot be read'
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Build and smoke the dispatched branch as if it were the tag; no draft, nothing published'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: '1.4.2'
 
 jobs:
-  release:
-    runs-on: ubuntu-22.04
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.what.outputs.tag }}
+      version: ${{ steps.what.outputs.version }}
+      sha: ${{ steps.what.outputs.sha }}
+      publish: ${{ steps.what.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: '1.4.2'
-      - run: bun install --frozen-lockfile
-      # The board list lint checks against, refreshed from the server so the
-      # binaries carry a fresh snapshot (a stale one lets unknown boards
-      # through to the server). Opt-in through the repository variable until
-      # GET /api/pro/ci/capabilities is live on the release server.
-      - name: Refresh the capabilities snapshot
-        run: |
-          if [ -n "${CAPABILITIES_URL}" ]; then
-            bun run scripts/update-snapshot.ts "${CAPABILITIES_URL}" --no-regress
-          else
-            echo "::warning::VELXIO_CAPABILITIES_URL is not set; releasing with the committed src/capabilities/snapshot.json"
-          fi
+          ref: ${{ (github.event_name == 'workflow_dispatch' && !inputs.dry_run) && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      # scripts/release.ts resolve (tested in test/release.test.ts): the tag
+      # is checked as a whole string and every output value is refused unless
+      # it is a plain token, so a tag input with several lines can never add
+      # or override an output (sha, publish). GITHUB_EVENT_NAME and GITHUB_REF
+      # come from the runner itself.
+      - name: Resolve the tag and the commit
+        id: what
         env:
-          CAPABILITIES_URL: ${{ vars.VELXIO_CAPABILITIES_URL }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bun scripts/release.ts resolve
+      - run: bun install --frozen-lockfile
+      - name: The tag equals package.json and CHANGELOG.md has its section
+        env:
+          TAG: ${{ steps.what.outputs.tag }}
+        run: bun scripts/release.ts check-tag "$TAG"
       - run: bun run tsc --noEmit
       - run: bun test
+      - name: The bundled board snapshot equals the live document
+        env:
+          CAPABILITIES_URL: ${{ vars.VELXIO_CAPABILITIES_URL }}
+          ALLOW_STALE: ${{ inputs.allow_stale_snapshot }}
+        run: |
+          if [ -z "$CAPABILITIES_URL" ]; then
+            echo "::error::the repository variable VELXIO_CAPABILITIES_URL is not set; nothing to compare the snapshot with"
+            exit 1
+          fi
+          set +e
+          bun run scripts/update-snapshot.ts --check "$CAPABILITIES_URL"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "$ALLOW_STALE" = "true" ]; then
+            echo "::warning::releasing with a board snapshot that differs from $CAPABILITIES_URL or could not be compared (allow_stale_snapshot)"
+            exit 0
+          fi
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::src/capabilities/snapshot.json differs from $CAPABILITIES_URL. Merge the snapshot pull request (or run: bun run snapshot) and tag the next patch; allow_stale_snapshot is for emergencies"
+          else
+            echo "::error::could not compare src/capabilities/snapshot.json with $CAPABILITIES_URL (exit $rc); allow_stale_snapshot is for emergencies"
+          fi
+          exit 1
+      - name: No published release exists for the tag
+        if: steps.what.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.what.outputs.tag }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/released.txt"
+          if grep -Fxq -- "$TAG" "$RUNNER_TEMP/released.txt"; then
+            echo "::error::$TAG is already released. A release is never rebuilt: fix it in the next patch version"
+            exit 1
+          fi
+
+  build:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write      # build provenance
+      attestations: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
       - name: Build the five targets
         run: |
-          VER="${GITHUB_REF_NAME:-dev}"
-          case "$VER" in v*) ;; *) VER="v$VER" ;; esac
-          mkdir -p out
+          mkdir -p out meta
           build() {
             target="$1"; label="$2"; exe="$3"
-            bun build --compile --target="$target" \
-              --define "VELXIO_CLI_VERSION=\"${VER#v}\"" \
+            # The two --no-compile-autoload flags keep the binary from
+            # reading .env and bunfig.toml in the directory it is started in
+            # (test/workflows.test.ts fails if a compile line lacks them).
+            bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+              --target="$target" \
+              --define "VELXIO_CLI_VERSION=\"$VERSION\"" \
               ./src/cli.ts --outfile "build/$label/$exe"
-            (cd "build/$label" && zip -9 "../../out/velxio-cli_${VER}_${label}.zip" "$exe")
+            (cd "build/$label" && zip -9 "../../out/velxio-cli_${TAG}_${label}.zip" "$exe")
             # The bare binary too: install.sh fetches this one, because a slim
-            # CI image has curl and no unzip. The zip stays for people who
-            # download a release by hand.
-            cp "build/$label/$exe" "out/velxio-cli_${VER}_${label}${exe##velxio-cli}"
+            # CI image has curl and no unzip.
+            cp "build/$label/$exe" "out/velxio-cli_${TAG}_${label}${exe##velxio-cli}"
           }
           build bun-linux-x64     Linux_64bit    velxio-cli
           build bun-linux-arm64   Linux_ARM64    velxio-cli
           build bun-darwin-x64    macOS_64bit    velxio-cli
           build bun-darwin-arm64  macOS_ARM64    velxio-cli
           build bun-windows-x64   Windows_64bit  velxio-cli.exe
-          (cd out && sha256sum velxio-cli_* > SHA256SUMS && cat SHA256SUMS)
-      - name: Smoke the Linux binary
-        run: |
-          ./build/Linux_64bit/velxio-cli version
-          ./build/Linux_64bit/velxio-cli lint test/fixtures/uno-blink
-      - name: Create release
-        if: startsWith(github.ref, 'refs/tags/v')
+          # The board table the binaries carry, readable without unpacking one.
+          cp src/capabilities/snapshot.json out/capabilities-snapshot.json
+          (cd out && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS SHA256SUMS && cat SHA256SUMS)
+          bun scripts/release.ts manifest out > meta/assets.json
+          bun scripts/release.ts notes "$TAG" out/SHA256SUMS > meta/notes.md
+      - name: Build provenance
+        if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'out/velxio-cli_*'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-meta
+          path: meta/
+          if-no-files-found: error
+          retention-days: 30
+
+  smoke:
+    needs: [verify, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: Linux x64
+            runner: ubuntu-24.04
+            asset: Linux_64bit
+            exe: ''
+          - leg: Linux arm64
+            runner: ubuntu-24.04-arm
+            asset: Linux_ARM64
+            exe: ''
+          - leg: macOS arm64
+            runner: macos-15
+            asset: macOS_ARM64
+            exe: ''
+          - leg: macOS x64
+            runner: macos-15-intel
+            asset: macOS_64bit
+            exe: ''
+          - leg: Windows x64
+            runner: windows-2025
+            asset: Windows_64bit
+            exe: '.exe'
+    name: smoke (${{ matrix.leg }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      # The runner's own Bun starts the stub and the checks; the binary
+      # under test only ever runs as itself.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: out
+      - name: Smoke the ${{ matrix.leg }} binary
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          BINARY: out/velxio-cli_${{ needs.verify.outputs.tag }}_${{ matrix.asset }}${{ matrix.exe }}
+        run: bun scripts/smoke-compiled.ts --binary "$BINARY" --expect-version "$VERSION" --tag "$TAG" --download-dir out
+
+  draft:
+    needs: [verify, build, smoke]
+    # The event itself says whether this may draft, not only verify's output.
+    if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      SHA: ${{ needs.verify.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag points at the commit that was built
         run: |
-          gh release create "$GITHUB_REF_NAME" \
+          tagged="$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
+          if [ "$tagged" != "$SHA" ]; then
+            echo "::error::$TAG points at $tagged, but this run built $SHA"
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-meta
+          path: meta
+      - name: The assets are the ones the smoke passed
+        run: bun scripts/smoke-compiled.ts --binary "out/velxio-cli_${TAG}_Linux_64bit" --expect-version "${TAG#v}" --tag "$TAG" --download-dir out --only sums
+      - name: No release, draft or published, exists for the tag
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/releases.txt"
+          if grep -Fxq -- "$TAG" "$RUNNER_TEMP/releases.txt"; then
+            echo "::error::a release or draft for $TAG exists already. A published one is never rebuilt (ship the next patch); a draft left by a failed run must be deleted by hand on the releases page before this can run again"
+            exit 1
+          fi
+      - name: Create the draft
+        run: |
+          gh release create "$TAG" --draft --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
-            --generate-notes || true   # already exists on a re-run / pre-created release
-          gh release upload "$GITHUB_REF_NAME" out/velxio-cli_* out/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --clobber
+            --title "$TAG" \
+            --notes-file meta/notes.md \
+            out/*
+
+  publish:
+    needs: [verify, smoke, draft]
+    if: needs.verify.outputs.publish == 'true' && (github.event_name == 'push' || !inputs.dry_run)
+    runs-on: ubuntu-24.04
+    # A required reviewer approves here, after the smoke of every system.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-meta
+          path: meta
+      - name: The draft holds exactly the files this run built
+        id: draft
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"' > "$RUNNER_TEMP/drafts.txt"
+          awk -v tag="$TAG" '$2 == tag { print $1 }' "$RUNNER_TEMP/drafts.txt" > "$RUNNER_TEMP/ids.txt"
+          if [ "$(wc -l < "$RUNNER_TEMP/ids.txt")" -ne 1 ]; then
+            echo "::error::expected one draft for $TAG, found: $(tr '\n' ' ' < "$RUNNER_TEMP/ids.txt")"
+            exit 1
+          fi
+          id="$(cat "$RUNNER_TEMP/ids.txt")"
+          case "$id" in
+            ''|*[!0-9]*) echo "::error::the draft id '$id' is not a number"; exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$RUNNER_TEMP/release.json"
+          bun scripts/release.ts check-assets meta/assets.json "$RUNNER_TEMP/release.json" "$TAG"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Latest only when no published release is higher
+        id: latest
+        run: |
+          # A patch of an older line (0.2.5 after 0.3.0) must not become the
+          # "latest" release that install.sh and install.ps1 download.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' > "$RUNNER_TEMP/published.txt"
+          latest="$(bun scripts/release.ts latest "$TAG" "$RUNNER_TEMP/published.txt")"
+          case "$latest" in
+            true|false) echo "latest=$latest" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::release.ts latest printed '$latest'"; exit 1 ;;
+          esac
+      - name: Publish
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          MAKE_LATEST: ${{ steps.latest.outputs.latest }}
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest="$MAKE_LATEST"

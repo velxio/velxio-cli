@@ -1,0 +1,100 @@
+name: snapshot
+
+# Once a week, and by hand, compare the board table bundled in the CLI
+# (src/capabilities/snapshot.json) with the live document at
+# vars.VELXIO_CAPABILITIES_URL. When they differ, refresh it on the branch
+# snapshot/refresh and open (or update) ONE pull request for a person to
+# review. Nothing here merges it or enables auto-merge: it goes through the
+# same review as any change to main. The release refuses a snapshot that
+# differs from the live document (release.yml, verify), so this pull request
+# is what keeps releases unblocked.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'   # Mondays 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapshot-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # push the snapshot/refresh branch (never main)
+      pull-requests: write   # open or update its pull request
+      actions: write         # start ci.yml on that branch, see below
+    env:
+      BRANCH: snapshot/refresh
+      CAPABILITIES_URL: ${{ vars.VELXIO_CAPABILITIES_URL }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.2'
+      - run: bun install --frozen-lockfile
+      - name: Compare the bundled snapshot with the live document
+        id: compare
+        run: |
+          if [ -z "$CAPABILITIES_URL" ]; then
+            echo "::error::the repository variable VELXIO_CAPABILITIES_URL is not set"
+            exit 1
+          fi
+          set +e
+          bun run scripts/update-snapshot.ts --check "$CAPABILITIES_URL" > "$RUNNER_TEMP/check.txt"
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/check.txt"
+          case "$rc" in
+            0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::could not compare with $CAPABILITIES_URL (exit $rc)"; exit "$rc" ;;
+          esac
+      - name: Refresh it and open or update the pull request
+        if: steps.compare.outputs.changed == 'true'
+        run: |
+          bun run scripts/update-snapshot.ts "$CAPABILITIES_URL"
+          # The refreshed file against main's: if only generated_at moved, the
+          # live table changed back since the compare and there is nothing to propose.
+          git show HEAD:src/capabilities/snapshot.json > "$RUNNER_TEMP/main-snapshot.json"
+          if bun run scripts/update-snapshot.ts --check src/capabilities/snapshot.json --snapshot "$RUNNER_TEMP/main-snapshot.json"; then
+            echo "::notice::the live table matches main again; nothing to propose"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -C "$BRANCH"
+          git add src/capabilities/snapshot.json
+          git commit -m "chore: refresh the board snapshot from the live server"
+          # The branch belongs to this workflow and is rewritten on each refresh.
+          git push --force origin "$BRANCH"
+          {
+            echo "The live board table differs from the one bundled in velxio-cli:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/check.txt"
+            echo '```'
+            echo
+            echo "Opened by the weekly snapshot workflow. Review it like any other change to main;"
+            echo "nothing merges it automatically. A removed board or a status that went from ready"
+            echo "to planned changes what the next release refuses, so look at those lines first."
+          } > "$RUNNER_TEMP/body.md"
+          number="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[].number')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore: refresh the board snapshot from the live server" \
+              --body-file "$RUNNER_TEMP/body.md"
+          fi
+          # A pull request opened or pushed with the workflow token starts no
+          # workflow, so its required `test` check would never come. Start
+          # ci.yml on the branch by hand; its run reports on the same commit.
+          gh workflow run ci.yml --ref "$BRANCH"

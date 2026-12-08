@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { snapshot } from '../src/capabilities/index.ts';
 
 const CLI = path.join(import.meta.dir, '..', 'src', 'cli.ts');
 const FIXTURES = path.join(import.meta.dir, 'fixtures');
@@ -118,7 +119,10 @@ describe('velxio-cli process', () => {
     // Launch control is its own status in the listing, not a phase.
     expect(r.stdout).toMatch(/esp32-p4-preview .* planned \(launch\)/);
     expect(r.stdout).toMatch(/esp32-devkit-c-v4 .* ready/);
-    expect(r.stdout).toContain('45 of 58 boards ready');
+    // Counted from the snapshot, so the weekly refresh pull request does not
+    // have to edit this test (scripts/update-snapshot.ts, snapshot.yml).
+    const ready = snapshot.boards.filter((b) => b.status === 'ready').length;
+    expect(r.stdout).toContain(`${ready} of ${snapshot.boards.length} boards ready`);
   });
 
   test('whoami against a dead server is exit 5; against nothing is exit 3', async () => {
