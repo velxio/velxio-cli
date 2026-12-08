@@ -40,7 +40,7 @@ export function renderIdentity(r: Renderer, server: string, token: string, body:
 export async function whoamiCommand(opts: CommonOptions, out: Output, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const r = makeRenderer(opts, out);
   try {
-    const token = resolveToken(opts.token, env);
+    const token = resolveToken(opts.token, env, opts.server);
     const server = resolveServer(opts.server, env);
     const body = (await apiGet(server, WHOAMI_PATH, token, VERSION)) as WhoamiBody;
     renderIdentity(r, server, token, body);

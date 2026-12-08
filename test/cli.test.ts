@@ -102,6 +102,14 @@ describe('velxio-cli process', () => {
     expect(longFail.stderr).toContain('--fail-text is 513 bytes, over the 512 byte limit');
   });
 
+  test('run and whoami without a token send a WOKWI_CLI_TOKEN user to /account/ci on the --server they use', async () => {
+    for (const args of [['run', '--server', 'https://ci.example.org', path.join(FIXTURES, 'uno-blink')], ['whoami', '--server', 'https://ci.example.org']]) {
+      const r = await run(args, { WOKWI_CLI_TOKEN: 'x' });
+      expect([args[0], r.code]).toEqual([args[0], 3]);
+      expect(r.stderr).toContain('mint a vlxci_ token at https://ci.example.org/account/ci');
+    }
+  });
+
   test('init writes velxio.toml + diagram.json and refuses to overwrite', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'velxio-cli-init-'));
     try {

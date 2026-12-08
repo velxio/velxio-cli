@@ -45,7 +45,7 @@ PASS in 0.41 s simulated (1.2 s wall) · billed 1 s · https://velxio.dev/accoun
 ```
 
 Serial bytes go to stdout untouched; status lines go to stderr. `--json`
-prints one object per line instead; `-q` keeps only serial and errors.
+prints one object per line instead; `-q` keeps only serial, errors and the final verdict line.
 
 ## Commands
 
@@ -165,7 +165,8 @@ per-board cap as the input.
 
 `0` pass · `1` fail · `2` config/lint error or rejected before billing ·
 `3` auth · `4` quota or concurrency · `5` server/runner · `42`
-(`--timeout-exit-code`) budget reached · `130` Ctrl-C. Details in
+(`--timeout-exit-code`) budget reached · `43` wall-clock limit reached ·
+`130` Ctrl-C. Details in
 [docs/exit-codes.md](docs/exit-codes.md).
 
 ## Wokwi CI migration

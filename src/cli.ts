@@ -26,7 +26,7 @@ function numArg(value: string): number {
 function common(cmd: Command): Command {
   return cmd
     .option('--json', 'one JSON object per line on stdout, nothing else')
-    .option('-q, --quiet', 'no status lines; serial and errors only')
+    .option('-q, --quiet', 'no status lines; serial, errors and the final verdict only')
     .option('--token <token>', 'API token (vlxci_...); env VELXIO_CLI_TOKEN / VELXIO_CI_TOKEN')
     .option('--server <url>', 'API server (default https://velxio.dev); env VELXIO_CLI_SERVER');
 }

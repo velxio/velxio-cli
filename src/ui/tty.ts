@@ -4,7 +4,8 @@ import { fmtMinutes, fmtSimMs, fmtSimUs, type Output, type ProjectSummary, type 
 
 /**
  * Human transcript. Serial bytes go to stdout untouched; everything else is
- * a status line on stderr. `quiet` keeps only serial and errors.
+ * a status line on stderr. `quiet` keeps only serial, errors and the final
+ * verdict line (a wrapper still learns PASS or FAIL and the run URL).
  */
 export class TtyRenderer implements Renderer {
   readonly json = false;
@@ -21,8 +22,13 @@ export class TtyRenderer implements Renderer {
   }
 
   welcome(w: Welcome, cliVersion: string): void {
-    const resets = w.minutes.resets_at ? ` (resets ${w.minutes.resets_at.slice(0, 10)})` : '';
-    this.line(`velxio-cli ${cliVersion} · plan ${w.plan} · ${fmtMinutes(w.minutes.remaining_ms)} of ${fmtMinutes(w.minutes.cap_ms)} min left${resets}`);
+    const m = w.minutes as Partial<Welcome['minutes']> | null | undefined;
+    if (!m || typeof m !== 'object') {
+      this.line(`velxio-cli ${cliVersion} · plan ${w.plan}`);
+      return;
+    }
+    const resets = typeof m.resets_at === 'string' && m.resets_at ? ` (resets ${m.resets_at.slice(0, 10)})` : '';
+    this.line(`velxio-cli ${cliVersion} · plan ${w.plan} · ${fmtMinutes(m.remaining_ms ?? 0)} of ${fmtMinutes(m.cap_ms ?? 0)} min left${resets}`);
   }
 
   project(p: ProjectSummary): void {
@@ -71,18 +77,25 @@ export class TtyRenderer implements Renderer {
   }
 
   end(e: RunEnd, exitCode: number): void {
+    // A frame may lack the reason or a number: print what is there, '-' for a missing number.
+    const why = typeof e.reason === 'string' && e.reason ? e.reason : null;
+    const tag = (h: string) => (why ? `${h} (${why})` : h);
     const head =
       e.status === 'passed' ? 'PASS' :
-      e.status === 'failed' ? `FAIL (${e.reason})` :
+      e.status === 'failed' ? tag('FAIL') :
       e.status === 'timeout' ? 'TIMEOUT' :
-      e.status === 'cancelled' ? `CANCELLED (${e.reason})` :
-      e.status === 'lost' ? `LOST (${e.reason})` :
-      `ERROR (${e.reason})`;
+      e.status === 'limit' ? `LIMIT (${why ?? 'wall_limit'})` :
+      e.status === 'cancelled' ? tag('CANCELLED') :
+      e.status === 'lost' ? tag('LOST') :
+      tag('ERROR');
+    const n = (v: unknown, f: (x: number) => string) => (typeof v === 'number' && Number.isFinite(v) ? f(v) : '-');
     const detail = e.reason_detail ? ` ${e.reason_detail} ·` : '';
-    const when = e.status === 'timeout' ? `after ${fmtSimMs(e.sim_ms)} simulated` : `in ${fmtSimMs(e.sim_ms)} simulated`;
-    const billed = `billed ${Math.round(e.billed_ms / 1000)} s`;
+    const sim = n(e.sim_ms, fmtSimMs);
+    const when = e.status === 'timeout' ? `after ${sim} simulated` : `in ${sim} simulated`;
+    const billed = `billed ${n(e.billed_ms, (ms) => `${Math.round(ms / 1000)} s`)}`;
+    const wall = n(e.wall_ms, (ms) => `${(ms / 1000).toFixed(1)} s`);
     const url = e.run_url ? ` · ${e.run_url}` : '';
-    this.line(`${head}${detail} ${when} (${(e.wall_ms / 1000).toFixed(1)} s wall) · ${billed}${url} · exit ${exitCode}`);
+    this.out.stderr(`${head}${detail} ${when} (${wall} wall) · ${billed}${url} · exit ${exitCode}\n`);
   }
 
   rejected(r: RunRejected, exitCode: number): void {

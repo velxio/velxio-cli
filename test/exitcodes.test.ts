@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../src/protocol/exitCodes.ts';
+import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../src/protocol/exitCodes.ts';
 import { EXIT } from '../src/errors.ts';
 import { resolveServer, resolveToken } from '../src/credentials.ts';
 import { thrown } from './helpers/thrown.ts';
@@ -20,6 +20,13 @@ describe('exit codes', () => {
     for (const c of [4429, 4503, 4400, 1001, 1006, 1011, 1008]) expect(exitCodeForClose(c)).toBe(5);
   });
 
+  test('a 1001 close reads "going away"; with reason missed_pongs it names the unanswered pings', () => {
+    expect(describeClose(1001, '')).toBe('the server closed the connection (going away)');
+    expect(describeClose(1001, 'restart')).toBe('the server closed the connection (going away) (restart)');
+    // Today's server sends 1001 to a CLI socket only for this (ci/ws.py CLOSE_MISSED_PONG).
+    expect(describeClose(1001, 'missed_pongs')).toBe('the server closed the connection after its pings went unanswered (missed_pongs)');
+  });
+
   test('run.end: status decides; timeout takes the flag; user cancel is 130', () => {
     const o = { timeoutExitCode: 42, cancelledByUser: false };
     expect(exitCodeForEnd({ status: 'passed', reason: 'plan_complete', exit_code: 0 }, o)).toBe(0);
@@ -33,6 +40,26 @@ describe('exit codes', () => {
     expect(exitCodeForEnd({ status: 'cancelled', reason: 'client_disconnected', exit_code: 5 }, { ...o, cancelledByUser: true })).toBe(130);
   });
 
+  test('run.end limit (the wall-clock ceiling) is 43, with or without the frame integer, whatever --timeout-exit-code says', () => {
+    const o = { timeoutExitCode: 42, cancelledByUser: false };
+    const noInteger = { status: 'limit', reason: 'wall_limit' } as unknown as Parameters<typeof exitCodeForEnd>[0];
+    expect(exitCodeForEnd(noInteger, o)).toBe(43);
+    expect(exitCodeForEnd({ ...noInteger, exit_code: null } as unknown as Parameters<typeof exitCodeForEnd>[0], o)).toBe(43);
+    expect(exitCodeForEnd({ status: 'limit', reason: 'wall_limit', exit_code: 43 }, o)).toBe(43);
+    expect(exitCodeForEnd(noInteger, { ...o, timeoutExitCode: 0 })).toBe(43);
+    expect(EXIT.LIMIT).toBe(43);
+  });
+
+  test('run.end without a status is an error (exit 5) whatever its integer says; an unknown status keeps the integer', () => {
+    const o = { timeoutExitCode: 42, cancelledByUser: false };
+    type End = Parameters<typeof exitCodeForEnd>[0];
+    expect(exitCodeForEnd({ reason: 'engine_gone', exit_code: 0 } as unknown as End, o)).toBe(5);
+    expect(exitCodeForEnd({ status: null, reason: 'engine_gone', exit_code: 0 } as unknown as End, o)).toBe(5);
+    expect(exitCodeForEnd({ status: 7, exit_code: 0 } as unknown as End, o)).toBe(5);
+    // A status this CLI does not know yet (a newer server) still carries the server's integer.
+    expect(exitCodeForEnd({ status: 'quarantined', reason: 'x', exit_code: 7 } as unknown as End, o)).toBe(7);
+  });
+
   test('token resolution: flag > VELXIO_CLI_TOKEN > VELXIO_CI_TOKEN; malformed and missing are exit 3', () => {
     const good = 'vlxci_' + 'a'.repeat(40);
     const other = 'vlxci_' + 'b'.repeat(40);
@@ -44,6 +71,14 @@ describe('exit codes', () => {
     expect(missing.exitCode).toBe(EXIT.AUTH);
     expect(missing.code).toBe('token_missing');
     expect(missing.hints.join(' ')).toContain('WOKWI_CLI_TOKEN');
+    // The WOKWI hint names the full /account/ci URL of the server the command would use.
+    expect(missing.hints.join(' ')).toContain('mint a vlxci_ token at https://velxio.dev/account/ci');
+    const wokwi = { WOKWI_CLI_TOKEN: 'x', VELXIO_CLI_CREDENTIALS: '/nonexistent/creds' } as NodeJS.ProcessEnv;
+    expect(thrown(() => resolveToken(undefined, { ...wokwi, VELXIO_CLI_SERVER: 'http://127.0.0.1:8123' })).hints.join(' ')).toContain('at http://127.0.0.1:8123/account/ci');
+    expect(thrown(() => resolveToken(undefined, { ...wokwi, VELXIO_CLI_SERVER: 'http://127.0.0.1:8123' }, 'https://ci.example.org')).hints.join(' ')).toContain('at https://ci.example.org/account/ci');
+    // A server that will not resolve does not turn the missing token into another error.
+    const badServer = thrown(() => resolveToken(undefined, wokwi, 'http://plain.example.org'));
+    expect([badServer.code, badServer.hints.join(' ')]).toEqual(['token_missing', expect.stringContaining('at https://velxio.dev/account/ci')]);
     const malformed = thrown(() => resolveToken('vlxci_short', env));
     expect(malformed.exitCode).toBe(EXIT.AUTH);
     expect(malformed.code).toBe('token_malformed');

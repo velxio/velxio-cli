@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { EXIT } from '../errors.ts';
+import { EXIT, type Warning } from '../errors.ts';
 import { wsUrl } from '../credentials.ts';
 import { BLOB_CHUNK_BYTES, SUBPROTOCOL, WS_PATH, type ClientMessage, type RunCreate, type ScreenshotMsg, type ServerMessage } from '../protocol/messages.ts';
 import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../protocol/exitCodes.ts';
 import { diagnoseRefusedSocket } from './handshake.ts';
+import { planRequiredHint, tokenRefusedHint, userAgent } from './http.ts';
 import type { ScreenshotSpec } from '../scenario/scenario.ts';
 import type { ProjectSummary, Renderer } from '../ui/types.ts';
 
@@ -36,6 +37,8 @@ export interface SessionOptions {
   projectSummary?: ProjectSummary;
   /** Interactive input; chunks are coalesced per 20 ms into serial.write. */
   stdin?: AsyncIterable<Uint8Array> | null;
+  /** From the start of the upgrade until the socket opens (default 20 s). */
+  connectTimeoutMs?: number;
   welcomeTimeoutMs?: number;
   idleTimeoutMs?: number;
   /** How long Ctrl-C waits for the cancelled run.end (default 5 s). */
@@ -48,12 +51,22 @@ export interface Session {
   cancel(): void;
 }
 
+/** From the start of the upgrade until the socket opens. */
+export const CONNECT_TIMEOUT_MS = 20_000;
+
 type Phase = 'connecting' | 'hello' | 'welcomed' | 'accepted' | 'uploading' | 'running' | 'ended';
 
 export function sha256Hex(bytes: Uint8Array): string {
   const h = new Bun.CryptoHasher('sha256');
   h.update(bytes);
   return h.digest('hex');
+}
+
+/** A warning whose message is not a string still says something: its code. */
+function asWarning(w: { code?: unknown; message?: unknown; detail?: unknown }): Warning {
+  const code = typeof w.code === 'string' && w.code ? w.code : 'warning';
+  const message = typeof w.message === 'string' && w.message ? w.message : code;
+  return { code, message, detail: w.detail };
 }
 
 function semverLess(a: string, b: string): boolean {
@@ -84,11 +97,13 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   let serialLog: fs.WriteStream | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let welcomeTimer: ReturnType<typeof setTimeout> | null = null;
+  let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let cancelTimer: ReturnType<typeof setTimeout> | null = null;
   let runId: string | null = null;
   // The run.end we reported, kept for the summary file (see writeSummary).
   let lastEnd: (ServerMessage & { t: 'run.end' }) | null = null;
   let runUrl: string | null = null;
+  let skippedSerial = false;
   const shotByName = new Map(req.screenshots.map((s) => [s.name, s]));
 
   const url = wsUrl(opts.server, WS_PATH);
@@ -96,7 +111,7 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   try {
     ws = new WebSocket(url, {
       protocols: [SUBPROTOCOL],
-      headers: { Authorization: `Bearer ${opts.token}`, 'X-Velxio-Cli-Version': opts.cliVersion },
+      headers: { Authorization: `Bearer ${opts.token}`, 'User-Agent': userAgent(opts.cliVersion), 'X-Velxio-Cli-Version': opts.cliVersion },
     } as unknown as string[]);
   } catch (err) {
     r.error(`cannot open ${url}: ${(err as Error).message}`, [], 'connect', EXIT.SERVER);
@@ -104,6 +119,15 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
     return { done, cancel() {} };
   }
   ws.binaryType = 'arraybuffer';
+  // The welcome and idle timers start when the socket opens; an upgrade
+  // that is accepted and never answered would otherwise wait for ever.
+  const connectMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+  connectTimer = setTimeout(() => {
+    connectTimer = null;
+    if (finished || phase !== 'connecting') return;
+    r.error(`${opts.server} did not complete the WebSocket upgrade within ${connectMs / 1000} s`, [`is ${opts.server} reachable? (--server, VELXIO_CLI_SERVER)`], 'connect', EXIT.SERVER);
+    finish(EXIT.SERVER);
+  }, connectMs);
 
   /**
    * $VELXIO_CLI_SUMMARY_FILE: one JSON object about the run, for whoever
@@ -138,6 +162,7 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
     writeSummary(code);
     if (idleTimer) clearTimeout(idleTimer);
     if (welcomeTimer) clearTimeout(welcomeTimer);
+    if (connectTimer) clearTimeout(connectTimer);
     if (cancelTimer) clearTimeout(cancelTimer);
     if (serialLog) {
       const log = serialLog;
@@ -253,8 +278,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         phase = 'welcomed';
         r.welcome(msg, opts.cliVersion);
         if (opts.projectSummary) r.project(opts.projectSummary);
-        for (const w of msg.warnings ?? []) r.warning(w, 'server');
-        const serverSaidOutdated = (msg.warnings ?? []).some((w) => w.code === 'cli_outdated');
+        const warnings = Array.isArray(msg.warnings) ? msg.warnings : [];
+        // An entry that is not an object (null, a string) carries nothing to show.
+        for (const w of warnings) if (w && typeof w === 'object') r.warning(asWarning(w), 'server');
+        const serverSaidOutdated = warnings.some((w) => w?.code === 'cli_outdated');
         if (!serverSaidOutdated && msg.min_cli_version && semverLess(opts.cliVersion, msg.min_cli_version)) {
           r.warning({ code: 'cli_outdated', message: `this CLI is ${opts.cliVersion}; the server wants at least ${msg.min_cli_version}` }, 'cli');
         }
@@ -285,6 +312,11 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         r.state(msg);
         break;
       case 'serial': {
+        if (typeof msg.data_b64 !== 'string') {
+          if (!skippedSerial) r.warning({ code: 'bad_serial_frame', message: 'skipped a serial frame without data (later ones are skipped silently)' }, 'cli');
+          skippedSerial = true;
+          break;
+        }
         const bytes = new Uint8Array(Buffer.from(msg.data_b64, 'base64'));
         if (serialLog) serialLog.write(bytes);
         r.serial(msg.board_id, bytes, msg.sim_us);
@@ -297,7 +329,7 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         expectBinary = msg;
         break;
       case 'warning':
-        r.warning({ code: msg.code, message: msg.message, detail: msg.detail }, 'server');
+        r.warning(asWarning(msg), 'server');
         if (opts.serialLogFile && (msg.code === 'serial_truncated' || msg.code === 'serial_dropped')) {
           const what = msg.code === 'serial_truncated' ? 'stops at the same point' : 'misses the dropped chunks too';
           r.warning({ code: 'serial_log', message: `${path.basename(opts.serialLogFile)} holds the serial the server relays, so it ${what}` }, 'cli');
@@ -348,6 +380,8 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   }
 
   ws.onopen = () => {
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = null;
     phase = 'hello';
     if (opts.serialLogFile) {
       const file = opts.serialLogFile;
@@ -388,6 +422,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         r.warning({ code: 'bad_frame', message: 'unparseable text frame from the server' }, 'cli');
         return;
       }
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        r.warning({ code: 'bad_frame', message: 'a text frame from the server is not a JSON object' }, 'cli');
+        return;
+      }
       onServerMessage(msg);
     } else if (data instanceof ArrayBuffer) {
       onBinary(new Uint8Array(data));
@@ -401,6 +439,8 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   };
 
   ws.onclose = (ev: CloseEvent) => {
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = null;
     if (finished) return;
     const refusedCode = ev.code === 4401 || ev.code === 4402 || ev.code === 4429 || ev.code === 4503;
     if (phase === 'connecting' && !refusedCode) {
@@ -416,8 +456,8 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
     if (phase === 'connecting' || phase === 'hello' || phase === 'welcomed') {
       const code = exitCodeForClose(ev.code);
       const hints: string[] = [];
-      if (ev.code === 4401) hints.push('check VELXIO_CLI_TOKEN, or mint a new token at /account/ci');
-      if (ev.code === 4402) hints.push('CI minutes need the Maker plan or above: /pricing?from=ci');
+      if (ev.code === 4401) hints.push(tokenRefusedHint(opts.server));
+      if (ev.code === 4402) hints.push(planRequiredHint(opts.server));
       r.error(describeClose(ev.code, ev.reason), hints, ev.code === 4401 || ev.code === 4402 ? 'auth' : 'connect', code);
       finish(code);
       return;

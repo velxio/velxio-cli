@@ -43,7 +43,7 @@ export async function runCommand(dirArg: string, opts: RunOptions, io: RunIo): P
     if (opts.vcdFile) {
       throw new CliError('--vcd-file is not supported yet (arrives in phase 4)', { exitCode: EXIT.CONFIG, code: 'feature_unsupported', hints: ['drop --vcd-file to run without a VCD trace'] });
     }
-    const token = resolveToken(opts.token, env);
+    const token = resolveToken(opts.token, env, opts.server);
     const server = resolveServer(opts.server, env);
     const prepared = await prepareRunAsking(dirArg, {
       diagramFile: opts.diagramFile,

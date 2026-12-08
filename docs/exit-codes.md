@@ -9,8 +9,9 @@ Stable; scripts may rely on them.
 | `2` | usage, config or lint error, or the server rejected the run before billing (unknown board, unsupported board/part/feature, bad firmware, too large, bad scenario) |
 | `3` | auth: token missing, malformed, unknown, revoked or expired; a `login` denied in the browser (`access_denied`), whose code expired (`expired_token`) or whose account has no CI entitlement (`pro_required`); plan not entitled to CI or subscription period lapsed. When the server refuses the WebSocket upgrade itself (an HTTP error instead of a close code), the CLI asks `GET /api/pro/ci/whoami` with the same token to tell auth (exit 3) from a disabled CI, a rate limit or an unreachable server (exit 5) |
 | `4` | quota: CI minutes exhausted this month (the message carries `resets_at`), or the plan's concurrency limit |
-| `5` | server or runner: rate limited, CI disabled, no runner within 120 s, runner lost, engine stalled, wall-clock cap, renderer crash, network drop. Billed only for the simulated time that elapsed |
+| `5` | server or runner: rate limited, CI disabled, no runner within 120 s, runner lost, engine stalled, wall-clock cap, renderer crash, network drop, a final report without a status. Billed only for the simulated time that elapsed |
 | `--timeout-exit-code` (default `42`) | the simulated-time budget was reached. Use `--timeout-exit-code 0` for "run N seconds and collect serial" |
+| `43` | limit: the run reached the server's wall-clock limit before it ended (`LIMIT (wall_limit)`). `--timeout-exit-code` does not change it. Servers that do not send the `limit` ending yet report the same case as a server error, exit `5` |
 | `130` | Ctrl-C: the CLI sends `run.cancel`, waits up to 5 s for the final report, exits. During `login` it stops polling and stores nothing; the pending code is simply left to expire. Without a report in time it prints the run id and URL; the server finalises the run |
 
 ## Server reject codes
@@ -28,6 +29,7 @@ Exit 5: `rate_limited`, `ci_disabled`, `server_error`.
 ## Run results
 
 The final line names the status and reason, for example `FAIL (fail_text)`,
-`TIMEOUT`, `ERROR (engine_stalled)`, `LOST (heartbeat)`, `CANCELLED (user)`.
+`TIMEOUT`, `LIMIT (wall_limit)`, `ERROR (engine_stalled)`, `LOST (heartbeat)`,
+`CANCELLED (user)`. A time the server did not send prints `-`.
 With `--json` the last object is `{"t": "end", "status": ..., "reason":
 ..., "exit_code": ...}`.

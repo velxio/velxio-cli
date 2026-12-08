@@ -5,6 +5,7 @@ import path from 'node:path';
 import { loginCommand, type LoginIo, type LoginOptions } from '../src/commands/login.ts';
 import { readCredentials } from '../src/credentials.ts';
 import { EXIT } from '../src/errors.ts';
+import { VERSION } from '../src/version.ts';
 import { FAKE_TOKEN, fakeAuthServer, type FakeAuthOptions } from './helpers/fakeAuth.ts';
 import { rmTmp } from './helpers/tmp.ts';
 
@@ -95,6 +96,32 @@ describe('velxio-cli login (device flow, PROTOCOL.md 1.7)', () => {
     } finally {
       s.stop();
       c.cleanup();
+    }
+  });
+
+  test('every request of the flow carries User-Agent velxio-cli/<version> (<os>; <arch>; cli|action)', async () => {
+    const ua = (source: string) => new RegExp(`^velxio-cli/${VERSION.replace(/\./g, '\\.')} \\((linux|darwin|win32); (x64|arm64); ${source}\\)$`);
+    const before = process.env.VELXIO_CLI_SOURCE;
+    try {
+      for (const source of ['cli', 'action']) {
+        if (source === 'action') process.env.VELXIO_CLI_SOURCE = 'action';
+        else delete process.env.VELXIO_CLI_SOURCE;
+        const s = serve({ polls: ['pending', 'ok'] });
+        const c = capture();
+        try {
+          expect(await login({}, s, c)).toBe(EXIT.PASS);
+          // device, two polls, whoami
+          expect(s.paths).toEqual(['/api/pro/ci/auth/device', '/api/pro/ci/auth/token', '/api/pro/ci/auth/token', '/api/pro/ci/whoami']);
+          for (const got of s.userAgents) expect(got).toMatch(ua(source));
+          expect(s.userAgents[0]).toBe(`velxio-cli/${VERSION} (${os.platform()}; ${os.arch()}; ${source})`);
+        } finally {
+          s.stop();
+          c.cleanup();
+        }
+      }
+    } finally {
+      if (before === undefined) delete process.env.VELXIO_CLI_SOURCE;
+      else process.env.VELXIO_CLI_SOURCE = before;
     }
   });
 
@@ -191,7 +218,32 @@ describe('velxio-cli login (device flow, PROTOCOL.md 1.7)', () => {
     try {
       expect(await login({}, s, c)).toBe(EXIT.AUTH);
       expect(c.stderr()).toContain('pro_required');
-      expect(c.stderr()).toContain('/pricing?from=ci');
+      expect(c.stderr()).toContain(`  hint: CI needs No AI, Maker or Pro: ${s.url}/pricing?from=ci, then run velxio-cli login again\n`);
+    } finally {
+      s.stop();
+      c.cleanup();
+    }
+  });
+
+  test('402 with the plans and an upgrade URL in its body: the hint names them, absolute, at the poll and at the device step', async () => {
+    const detail = { feature: 'ci', required_plan: 'maker', plans_with_ci: ['no_ai', 'maker', { id: 'pro', label: 'Pro' }], upgrade_url: '/pricing?from=ci&plan=no_ai' };
+    for (const opts of [{ polls: ['pro_required'] as FakeAuthOptions['polls'] }, { deviceStatus: 402 }]) {
+      const s = serve({ ...opts, proRequiredDetail: detail });
+      const c = capture();
+      try {
+        expect(await login({}, s, c)).toBe(EXIT.AUTH);
+        expect(c.stderr()).toContain(`  hint: CI needs No AI, Maker or Pro: ${s.url}/pricing?from=ci&plan=no_ai, then run velxio-cli login again\n`);
+      } finally {
+        s.stop();
+        c.cleanup();
+      }
+    }
+    // A list the CLI does not know, and an absolute URL, are printed as sent.
+    const s = serve({ polls: ['pro_required'], proRequiredDetail: { plans_with_ci: ['maker', 'Team'], upgrade_url: 'https://pay.example.org/ci' } });
+    const c = capture();
+    try {
+      expect(await login({}, s, c)).toBe(EXIT.AUTH);
+      expect(c.stderr()).toContain('  hint: CI needs Maker or Team: https://pay.example.org/ci, then run velxio-cli login again\n');
     } finally {
       s.stop();
       c.cleanup();
@@ -288,6 +340,18 @@ describe('velxio-cli login --ci', () => {
       expect(fs.existsSync(c.credsPath)).toBe(false);
       // Nothing to confirm: no whoami call is made for a token we do not hold.
       expect(s.paths).not.toContain('/api/pro/ci/whoami');
+    } finally {
+      s.stop();
+      c.cleanup();
+    }
+  });
+
+  test('a token without an expiry says where to revoke it, as a full URL', async () => {
+    const s = serve({ expiresAt: null });
+    const c = capture();
+    try {
+      expect(await login({ ci: true }, s, c)).toBe(EXIT.PASS);
+      expect(c.stdout()).toContain(`expires  when you revoke it at ${s.url}/account/ci\n`);
     } finally {
       s.stop();
       c.cleanup();
