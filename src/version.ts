@@ -7,4 +7,3 @@ declare const VELXIO_CLI_VERSION: string | undefined;
 export const VERSION: string =
   typeof VELXIO_CLI_VERSION === 'string' && VELXIO_CLI_VERSION ? VELXIO_CLI_VERSION : pkg.version;
 
-export const USER_AGENT = `velxio-cli/${VERSION}`;

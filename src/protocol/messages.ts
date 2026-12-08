@@ -65,7 +65,7 @@ export type ClientMessage =
   | { t: 'run.cancel' }
   | { t: 'pong' };
 
-export type RunStatus = 'passed' | 'failed' | 'timeout' | 'error' | 'cancelled' | 'lost';
+export type RunStatus = 'passed' | 'failed' | 'timeout' | 'limit' | 'error' | 'cancelled' | 'lost';
 export type RunState = 'queued' | 'loading' | 'running' | 'finishing';
 
 export interface WarningMsg {

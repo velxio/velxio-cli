@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { canonicalJson, contentHash, revisionOf, tableHash } from '../src/capabilities/revision.ts';
+import { espTargetOf, snapshot } from '../src/capabilities/index.ts';
 import { fakeServer } from './helpers/fakeServer.ts';
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -101,6 +102,17 @@ describe('canonical JSON and the revision', () => {
     }
     const shuffled = Object.fromEntries(Object.entries(vector).reverse());
     expect(tableHash(shuffled)).toBe(base);
+  });
+});
+
+describe('the bundled snapshot', () => {
+  test('every ESP32 row it calls ready has a chip this build can check firmware for', () => {
+    // A ready row without one refuses every firmware ("has no ESP32 target"):
+    // 0.2.3 did that to esp-sensairshuttle (esp32c5js). A weekly refresh
+    // that brings an engine this build does not map fails here, before a
+    // release ships it.
+    const missing = snapshot.boards.filter((b) => b.family === 'esp32' && b.status === 'ready' && !espTargetOf(b)).map((b) => `${b.kind} (${b.engine})`);
+    expect(missing).toEqual([]);
   });
 });
 

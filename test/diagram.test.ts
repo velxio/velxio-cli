@@ -1,12 +1,38 @@
 import { describe, expect, test } from 'bun:test';
-import { analyseDiagram, parseDiagram } from '../src/diagram/wokwi.ts';
+import { analyseDiagram, parseDiagram, pickWokwiBoard } from '../src/diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../src/vlx/vlx.ts';
+import { decodeProjectText } from '../src/config/text.ts';
 import { UNO_DIAGRAM } from './helpers/tmp.ts';
+import { WINDOWS_ENCODINGS, windowsBytes } from './helpers/windows.ts';
 import { thrown } from './helpers/thrown.ts';
 
 function diagram(parts: unknown[], connections: unknown[] = []): string {
   return JSON.stringify({ version: 1, parts, connections });
 }
+
+describe('project files saved by Windows tools', () => {
+  test('a diagram.json and a .vlx with a UTF-8 BOM, or in UTF-16 LE or BE, parse', () => {
+    // A BOM used to be `not valid JSON (JSON Parse error: Unrecognized token '<U+FEFF>')`.
+    const vlx = JSON.stringify({ format: 'velxio-project', version: 1, boards: [{ id: 'b', boardKind: 'arduino-uno', x: 0, y: 0, activeFileGroupId: 'g' }], fileGroups: { g: [{ name: 'a.ino', content: 'é' }] }, components: [], wires: [], activeBoardId: 'b' });
+    for (const enc of WINDOWS_ENCODINGS) {
+      const d = parseDiagram(decodeProjectText(windowsBytes(UNO_DIAGRAM, enc), 'diagram.json'));
+      expect(analyseDiagram(d).boards[0]?.kind).toBe('arduino-uno');
+      const v = parseVlx(decodeProjectText(windowsBytes(vlx, enc), 'p.vlx'));
+      expect(v.fileGroups.g?.[0]?.content).toBe('é');
+    }
+    // And a BOM still in a string handed straight to the parsers.
+    expect(parseDiagram(`\ufeff${UNO_DIAGRAM}`).parts).toHaveLength(2);
+    expect(parseVlx(`\ufeff${vlx}`).boards).toHaveLength(1);
+  });
+
+  test('plain UTF-8 reads as before; UTF-16 without a BOM is named, not a JSON error', () => {
+    expect(decodeProjectText(new Uint8Array(Buffer.from('{"a":"é"}', 'utf8')), 'x.json')).toBe('{"a":"é"}');
+    const e = thrown(() => decodeProjectText(new Uint8Array(Buffer.from(UNO_DIAGRAM, 'utf16le')), 'diagram.json'));
+    expect(e.exitCode).toBe(2);
+    expect(e.message).toBe('diagram.json: holds NUL bytes, as UTF-16 without a byte order mark does');
+    expect(e.hints).toEqual(['save it as UTF-8']);
+  });
+});
 
 describe('diagram.json', () => {
   test('parses and finds the board and parts', () => {
@@ -110,6 +136,32 @@ describe('diagram.json', () => {
   });
 });
 
+describe('two boards in a Wokwi diagram', () => {
+  // The runner page imports a diagram with Velxio's Wokwi importer, which
+  // places the first board part only.
+  const two = analyseDiagram(parseDiagram(diagram([{ id: 'uno', type: 'wokwi-arduino-uno' }, { id: 'esp', type: 'board-esp32-s3-devkitc-1' }]))).boards;
+
+  test('the first board runs, and the warning says what is left out', () => {
+    const pick = pickWokwiBoard(two, null);
+    expect(pick.primary.id).toBe('uno');
+    expect(pick.warnings).toEqual([
+      { code: 'multi_board', message: 'diagram.json: only the first board of a Wokwi diagram is simulated, "uno" (arduino-uno); "esp" (esp32-s3) is left out, and so are its wires' },
+    ]);
+    expect(pickWokwiBoard(two, 'arduino-uno').primary.id).toBe('uno');
+    expect(pickWokwiBoard(two.slice(0, 1), 'arduino-uno').warnings).toEqual([]);
+  });
+
+  test('board = naming a board other than the first is refused (it used to end load_failed after the queue)', () => {
+    const e = thrown(() => pickWokwiBoard(two, 'esp32-s3'));
+    expect(e.code).toBe('multi_board');
+    expect(e.exitCode).toBe(2);
+    expect(e.message).toBe('velxio.toml says board = "esp32-s3", which is diagram.json\'s board "esp" (esp32-s3), but only the first board of a Wokwi diagram is simulated, and that is "uno" (arduino-uno)');
+    expect(e.hints).toEqual(['to simulate "esp", move it before "uno" in the parts list of diagram.json']);
+    // A kind the diagram does not hold keeps its old message.
+    expect(thrown(() => pickWokwiBoard(two, 'esp32-c3')).message).toBe('velxio.toml says board = "esp32-c3" but diagram.json has uno (arduino-uno), esp (esp32-s3)');
+  });
+});
+
 describe('.vlx', () => {
   const payload = {
     format: 'velxio-project',
@@ -124,11 +176,26 @@ describe('.vlx', () => {
     activeBoardId: 'b2',
   };
 
-  test('validates the envelope and picks the active board as primary', () => {
-    const a = analyseVlx(parseVlx(JSON.stringify(payload)));
-    expect(a.boards.map((b) => b.kind)).toEqual(['arduino-uno', 'esp32-s3']);
+  test('validates the envelope; the one board is the primary', () => {
+    const a = analyseVlx(parseVlx(JSON.stringify({ ...payload, boards: [payload.boards[1]] })));
+    expect(a.boards.map((b) => b.kind)).toEqual(['esp32-s3']);
     expect(a.primaryBoardId).toBe('b2');
-    expect(a.partIds).toEqual(['b1', 'b2', 'led-1']);
+    expect(a.partIds).toEqual(['b2', 'led-1']);
+  });
+
+  test('more than one board is refused: it needs velxio-cli 0.3.0 and a [firmware] table', () => {
+    // run.create carries one firmware, and the runner page fails load_failed
+    // on a placed board without one: this used to lint clean with a warning
+    // and end exit 5 after the queue.
+    const e = thrown(() => analyseVlx(parseVlx(JSON.stringify(payload)), 'two.vlx'));
+    expect(e.code).toBe('multi_board');
+    expect(e.exitCode).toBe(2);
+    expect(e.message).toBe(
+      'two.vlx has 2 boards (b1 arduino-uno, b2 esp32-s3); this CLI sends firmware for one board, and projects with more than one board need velxio-cli 0.3.0 and a [firmware] table',
+    );
+    // Refused before the board table is read: no board check, no server asked.
+    const unknown = { ...payload, boards: [payload.boards[0], { ...payload.boards[1], boardKind: 'not-a-board' }] };
+    expect(thrown(() => analyseVlx(parseVlx(JSON.stringify(unknown)))).code).toBe('multi_board');
   });
 
   test('rejects a wrong format, version or missing boards', () => {

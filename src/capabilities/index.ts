@@ -4,7 +4,14 @@ import type { WireFormat } from '../protocol/messages.ts';
 /** Firmware family: decides the conversion and the wire format. */
 export type Family = 'avr' | 'rp2040' | 'rp2350' | 'xiao-arm' | 'esp32' | 'stm32';
 
-export type EspTarget = 'esp32' | 'esp32s2' | 'esp32c3' | 'esp32s3' | 'esp32c6' | 'esp32h2' | 'esp32p4' | 'esp32c5';
+/** Every ESP32 chip this build can check an image for (firmware/esp32.ts has the ids and offsets). */
+export const ESP_TARGETS = ['esp32', 'esp32s2', 'esp32c3', 'esp32s3', 'esp32c6', 'esp32h2', 'esp32p4', 'esp32c5'] as const;
+
+export type EspTarget = (typeof ESP_TARGETS)[number];
+
+export function isEspTarget(t: unknown): t is EspTarget {
+  return typeof t === 'string' && (ESP_TARGETS as readonly string[]).includes(t);
+}
 
 /** One row of GET /api/pro/ci/capabilities `boards[]`, as the server writes it. */
 export interface BoardCapability {
@@ -19,8 +26,11 @@ export interface BoardCapability {
   clock: 'sim' | 'none';
   supported_in: string | null;
   warnings: string[];
-  /** ESP32 chip target; derived from the engine when the server omits it. */
-  target?: EspTarget;
+  /**
+   * ESP32 chip target. The server may publish it per row (any string: a chip
+   * newer than this build is possible); without it the engine decides.
+   */
+  target?: string | null;
 }
 
 /**
@@ -77,30 +87,31 @@ const ENGINE_TARGET: Record<string, EspTarget> = {
   esp32c3js: 'esp32c3',
   esp32c6js: 'esp32c6',
   esp32p4js: 'esp32p4',
+  esp32c5js: 'esp32c5',
 };
 
 /** Wokwi's own prefix for a Velxio board the OSS exporter wrote. */
 export const VELXIO_BOARD_TYPE_PREFIX = 'board-velxio-';
 
-const BY_KIND = new Map(snapshot.boards.map((b) => [b.kind, b]));
-const BY_WOKWI_TYPE = new Map<string, BoardCapability>();
-for (const b of snapshot.boards) for (const t of b.wokwi_types) BY_WOKWI_TYPE.set(t, b);
 const PART_IDS = new Set(snapshot.parts);
-
-export function boardByKind(kind: string): BoardCapability | undefined {
-  return BY_KIND.get(kind);
-}
 
 export function isReady(board: BoardCapability): boolean {
   return board.status === 'ready';
 }
 
-export function readyBoards(): BoardCapability[] {
-  return snapshot.boards.filter(isReady);
+/**
+ * The chip a board's firmware must be built for: the row's own `target` when
+ * the server publishes one, else the engine's. A published target this build
+ * does not know gives undefined, never a guess from the engine.
+ */
+export function espTargetOf(board: BoardCapability): EspTarget | undefined {
+  if (board.target !== undefined && board.target !== null) return isEspTarget(board.target) ? board.target : undefined;
+  return ENGINE_TARGET[board.engine];
 }
 
-export function espTargetOf(board: BoardCapability): EspTarget | undefined {
-  return board.target ?? ENGINE_TARGET[board.engine];
+/** What this build can take for a board without asking anyone: ready, and an ESP32 chip it knows. */
+export function acceptsLocally(board: BoardCapability): boolean {
+  return isReady(board) && (board.family !== 'esp32' || espTargetOf(board) !== undefined);
 }
 
 export type WokwiBoardResolution =
@@ -109,21 +120,57 @@ export type WokwiBoardResolution =
   | { kind: 'part' };
 
 /**
- * What a Wokwi part type is to us: a board we know (possibly only through
- * the `board-velxio-` rule, in which case `capability` is undefined and the
- * server decides), a board we know we cannot run, or an ordinary part.
+ * The board rows a check reads. `SNAPSHOT_TABLE` is the built-in list;
+ * capabilities/live.ts lays the server's rows over it for the kinds the
+ * built-in list cannot take. Lookups are synchronous so prepareRun stays so.
  */
+export interface BoardTable {
+  boardByKind(kind: string): BoardCapability | undefined;
+  /**
+   * What a Wokwi part type is to us: a board we know (possibly only through
+   * the `board-velxio-` rule, in which case `capability` is undefined and the
+   * server decides), a board we know we cannot run, or an ordinary part.
+   */
+  resolveWokwiType(type: string): WokwiBoardResolution;
+  /** Unknown kinds are a warning, not an error, once this is true. */
+  isStale(now?: number): boolean;
+  boards(): BoardCapability[];
+}
+
+export function boardTable(boards: BoardCapability[], unsupported: Record<string, string>, isStale: (now?: number) => boolean): BoardTable {
+  const byKind = new Map(boards.map((b) => [b.kind, b]));
+  const byWokwiType = new Map<string, BoardCapability>();
+  for (const b of boards) for (const t of b.wokwi_types) byWokwiType.set(t, b);
+  return {
+    boardByKind: (kind) => byKind.get(kind),
+    resolveWokwiType(type) {
+      const cap = byWokwiType.get(type);
+      if (cap) return { kind: 'board', boardKind: cap.kind, capability: cap };
+      if (Object.hasOwn(unsupported, type)) return { kind: 'unsupported', type, suggest: unsupported[type] ?? '' };
+      if (type.startsWith(VELXIO_BOARD_TYPE_PREFIX)) {
+        const boardKind = type.slice(VELXIO_BOARD_TYPE_PREFIX.length);
+        return { kind: 'board', boardKind, capability: byKind.get(boardKind) };
+      }
+      return { kind: 'part' };
+    },
+    isStale,
+    boards: () => boards,
+  };
+}
+
+export const SNAPSHOT_TABLE: BoardTable = boardTable(snapshot.boards, snapshot.unsupported_wokwi_types, (now) => isSnapshotStale(now));
+
+export function boardByKind(kind: string): BoardCapability | undefined {
+  return SNAPSHOT_TABLE.boardByKind(kind);
+}
+
+export function readyBoards(table: BoardTable = SNAPSHOT_TABLE): BoardCapability[] {
+  return table.boards().filter(isReady);
+}
+
+/** `SNAPSHOT_TABLE.resolveWokwiType`: see BoardTable. */
 export function resolveWokwiType(type: string): WokwiBoardResolution {
-  const cap = BY_WOKWI_TYPE.get(type);
-  if (cap) return { kind: 'board', boardKind: cap.kind, capability: cap };
-  if (Object.hasOwn(snapshot.unsupported_wokwi_types, type)) {
-    return { kind: 'unsupported', type, suggest: snapshot.unsupported_wokwi_types[type] ?? '' };
-  }
-  if (type.startsWith(VELXIO_BOARD_TYPE_PREFIX)) {
-    const boardKind = type.slice(VELXIO_BOARD_TYPE_PREFIX.length);
-    return { kind: 'board', boardKind, capability: BY_KIND.get(boardKind) };
-  }
-  return { kind: 'part' };
+  return SNAPSHOT_TABLE.resolveWokwiType(type);
 }
 
 /**
@@ -144,11 +191,11 @@ export function waitingFor(board: BoardCapability): string {
  * something to switch to when it is ready; a planned one is named with its
  * phase, and a kind this snapshot does not list is not suggested at all.
  */
-export function notRunnableHints(board: BoardCapability | null, suggest = ''): string[] {
+export function notRunnableHints(board: BoardCapability | null, suggest = '', table: BoardTable = SNAPSHOT_TABLE): string[] {
   const hints: string[] = [];
   if (board) hints.push(`${board.kind} (${board.label}): ${waitingFor(board)}`);
   if (suggest) {
-    const s = BY_KIND.get(suggest);
+    const s = table.boardByKind(suggest);
     if (s && isReady(s)) hints.push(`the closest Velxio board that runs today is ${s.kind}: use ${s.wokwi_types[0] ?? VELXIO_BOARD_TYPE_PREFIX + s.kind}`);
     else if (s) hints.push(`the closest Velxio board, ${s.kind}: ${waitingFor(s)}`);
   }

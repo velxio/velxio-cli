@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { STUB_RUN_ID, STUB_TOKEN, startStub } from './stub-server.ts';
+import { STUB_LIVE_BOARD, STUB_RUN_ID, STUB_TOKEN, startStub } from './stub-server.ts';
 
 const REPO = path.join(import.meta.dir, '..');
 const FIXTURES = path.join(REPO, 'test', 'fixtures');
@@ -174,7 +174,38 @@ async function checkLint(binary: string): Promise<string[]> {
     }
     const boards = await spawn([binary, 'boards', '--offline'], dir, env);
     if (boards.code !== 0 || !boards.stdout.includes('arduino-uno')) failures.push(`lint: \`boards --offline\` failed\n${show(boards)}`);
+    failures.push(...(await checkLintAsks([binary])));
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return failures;
+}
+
+/**
+ * C4, the only network code lint has: a board no built-in list has and the
+ * stub calls ready passes, after one GET of the public board table with no
+ * token; `--offline` asks nothing (exit 2 while the built-in list is fresh,
+ * 0 with a "the server decides" warning once it is 30 days old).
+ */
+export async function checkLintAsks(command: string[]): Promise<string[]> {
+  const failures: string[] = [];
+  const dir = tmpDir('lint-live');
+  const env = cleanEnv({ VELXIO_CLI_CREDENTIALS: path.join(dir, 'none') });
+  const project = path.join(dir, 'live-board');
+  fs.mkdirSync(path.join(project, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'velxio.toml'), '[velxio]\nversion = 1\nfirmware = "build/firmware.hex"\n');
+  fs.writeFileSync(path.join(project, 'diagram.json'), JSON.stringify({ version: 1, parts: [{ id: 'b', type: `board-velxio-${STUB_LIVE_BOARD}` }], connections: [] }));
+  fs.copyFileSync(path.join(FIXTURES, 'uno-blink', 'build', 'firmware.hex'), path.join(project, 'build', 'firmware.hex'));
+  const stub = startStub();
+  try {
+    const asks = () => stub.requests.filter((q) => q.path === '/api/pro/ci/capabilities');
+    const online = await spawn([...command, 'lint', '--server', stub.url, project], dir, env);
+    if (online.code !== 0 || !online.stdout.includes(`board ${STUB_LIVE_BOARD} ready on ${stub.url}`)) failures.push(`lint: a board ready on the server did not pass with its "ready on" line\n${show(online)}`);
+    if (asks().length !== 1 || asks()[0]!.authorization !== null) failures.push(`lint: expected one GET of the board table with no token, got ${JSON.stringify(asks())}`);
+    const offline = await spawn([...command, 'lint', '--offline', '--server', stub.url, project], dir, env);
+    if (![0, 2].includes(offline.code) || offline.stdout.includes('ready on') || asks().length !== 1) failures.push(`lint: \`lint --offline\` asked the server or used its answer\n${show(offline)}`);
+  } finally {
+    stub.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
   return failures;

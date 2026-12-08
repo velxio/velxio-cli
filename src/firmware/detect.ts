@@ -141,7 +141,10 @@ function convertForBoard(ref: FirmwareRef, board: BoardCapability): PreparedFirm
     }
     case 'esp32': {
       const target = espTargetOf(board);
-      if (!target) throw configError(`board ${board.kind} has no ESP32 target in the capabilities snapshot`);
+      if (!target) {
+        const published = board.target ? `targets ${board.target}, a chip this CLI build cannot check firmware for` : `runs on engine ${board.engine}, whose ESP32 chip this CLI build does not know`;
+        throw configError(`board ${board.kind} ${published}`, ['upgrade the CLI'], 'unknown_esp_target');
+      }
       if (sniffed === 'flasher_args') {
         const out = prepareFromFlasherArgs(ref.path, target);
         return { format, bytes: out.bytes, description: out.description, sniffed, warnings: [...warnings, ...out.warnings] };

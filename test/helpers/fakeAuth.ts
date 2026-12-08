@@ -24,6 +24,10 @@ export interface FakeAuthOptions {
   deviceStatus?: number;
   /** false: /whoami answers 404 (the token is still fine). */
   whoami?: boolean;
+  /** Extra fields of the 402 `detail` (a poll's pro_required, or deviceStatus 402). */
+  proRequiredDetail?: Record<string, unknown>;
+  /** The minted token's expires_at; null for a token that lives until revoked. */
+  expiresAt?: string | null;
 }
 
 export const WHOAMI_BODY = {
@@ -44,6 +48,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
   const pollAt: number[] = [];
   const paths: string[] = [];
   const cliVersions: string[] = [];
+  const userAgents: string[] = [];
   let polls = 0;
 
   const server = Bun.serve({
@@ -52,9 +57,10 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
       const url = new URL(req.url);
       paths.push(url.pathname);
       cliVersions.push(req.headers.get('x-velxio-cli-version') ?? '');
+      userAgents.push(req.headers.get('user-agent') ?? '');
       if (url.pathname === '/api/pro/ci/auth/device') {
         deviceRequests.push((await req.json()) as Record<string, unknown>);
-        if (opts.deviceStatus) return Response.json({ detail: { error: 'nope' } }, { status: opts.deviceStatus });
+        if (opts.deviceStatus) return Response.json({ detail: { error: 'nope', ...(opts.deviceStatus === 402 ? opts.proRequiredDetail : {}) } }, { status: opts.deviceStatus });
         return Response.json({
           device_code: 'f'.repeat(32),
           user_code: 'K7RM-9TQX',
@@ -79,13 +85,13 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
           case 'expired':
             return Response.json({ error: 'expired_token' }, { status: 410 });
           case 'pro_required':
-            return Response.json({ detail: { error: 'pro_required' } }, { status: 402 });
+            return Response.json({ detail: { error: 'pro_required', ...opts.proRequiredDetail } }, { status: 402 });
           default:
             return Response.json({
               token,
               token_hint: token.slice(0, 12),
               name: opts.name ?? 'velxio-cli on testbox',
-              expires_at: '2027-01-01T00:00:00Z',
+              expires_at: opts.expiresAt === undefined ? '2027-01-01T00:00:00Z' : opts.expiresAt,
               plan: opts.plan ?? 'pro',
             });
         }
@@ -105,6 +111,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
     pollAt,
     paths,
     cliVersions,
+    userAgents,
     get polls() {
       return polls;
     },

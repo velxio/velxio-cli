@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startSession, sha256Hex, type RunRequest } from '../src/client/ws.ts';
+import { CONNECT_TIMEOUT_MS, startSession, sha256Hex, type RunRequest } from '../src/client/ws.ts';
 import { TtyRenderer } from '../src/ui/tty.ts';
 import { JsonRenderer } from '../src/ui/json.ts';
 import type { Output } from '../src/ui/types.ts';
@@ -178,6 +178,32 @@ describe('protocol walk against a fake server', () => {
     }
   });
 
+  test('limit with no exit_code: the head reads LIMIT (wall_limit) and the process exits 43, in tty and --json', async () => {
+    const srv = fakeServer((ws, msg, _state, send) => {
+      if (msg.t === 'hello') send(WELCOME);
+      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_l1', budget_ms: 60_000, reserved_ms: 60_000, queue_position: 0, run_url: '/account/ci#r_l1' });
+      else if (msg.t === 'blobs.done') {
+        // No exit_code on purpose: the CLI knows the status.
+        send({ t: 'run.end', status: 'limit', reason: 'wall_limit', reason_detail: 'the run reached the 300 s wall-clock limit of the plan', sim_ms: 4200, wall_ms: 300_000, billed_ms: 4000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_l1' });
+        ws.close(1000);
+      }
+    });
+    try {
+      const opts = { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 0, interactive: false, serialLogFile: null, outputDir: os.tmpdir() };
+      const out = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...opts, renderer: new TtyRenderer(out) }).done).toBe(43);
+      const last = out.stderrText().trim().split('\n').pop()!;
+      expect(last).toStartWith('LIMIT (wall_limit) the run reached the 300 s wall-clock limit of the plan · in 4.20 s simulated (300.0 s wall)');
+      expect(last).toEndWith(`${srv.url}/account/ci#r_l1 · exit 43`);
+      const json = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...opts, renderer: new JsonRenderer(json) }).done).toBe(43);
+      const end = json.stdoutText().trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).pop()!;
+      expect(end).toMatchObject({ t: 'end', status: 'limit', reason: 'wall_limit', exit_code: 43 });
+    } finally {
+      srv.stop();
+    }
+  });
+
   test('a socket accepted and then closed 4401 is exit 3; a dead port is exit 5', async () => {
     const srv = fakeServer(() => {}, { closeOnOpen: [4401, 'token revoked'] });
     const out = capture();
@@ -195,11 +221,58 @@ describe('protocol walk against a fake server', () => {
     expect(out2.stderrText()).toContain('cannot connect to http://127.0.0.1:1');
   });
 
+  test('4401 and 4402 closes carry absolute hints; 4402 names the plans with CI', async () => {
+    for (const [close, hint] of [
+      [4401, 'check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci'],
+      [4402, 'CI needs No AI, Maker or Pro: SERVER/pricing?from=ci; this token works once the plan is active'],
+    ] as const) {
+      const srv = fakeServer(() => {}, { closeOnOpen: [close, 'refused'] });
+      const out = capture();
+      try {
+        expect(await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out, true) }).done).toBe(3);
+        expect(out.stderrText()).toContain(`  hint: ${hint.replace('SERVER', srv.url)}\n`);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
+  test('-q keeps the final verdict line on stderr (and only it), stdout stays serial only', async () => {
+    const ends: Array<[Record<string, unknown>, number, string]> = [
+      [{ status: 'passed', reason: 'plan_complete', exit_code: 0 }, 0, 'PASS in 0.10 s simulated'],
+      [{ status: 'failed', reason: 'fail_text', reason_detail: 'saw "PANIC"', exit_code: 1 }, 1, 'FAIL (fail_text) saw "PANIC" · in 0.10 s simulated'],
+      [{ status: 'limit', reason: 'wall_limit' }, 43, 'LIMIT (wall_limit) in 0.10 s simulated'],
+    ];
+    for (const [end, exit, head] of ends) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send({ ...WELCOME, warnings: [{ code: 'note', message: 'a welcome warning' }] });
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_q1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_q1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
+          send({ t: 'serial', board_id: 'uno', data_b64: b64('hi\n'), sim_us: 1 });
+          send({ t: 'run.end', ...end, sim_ms: 100, wall_ms: 200, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_q1' });
+          ws.close(1000);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out, true) }).done).toBe(exit);
+        expect(out.stdoutText()).toBe('hi\n');
+        expect(out.stderrText()).toBe(`${head} (0.2 s wall) · billed 1 s · ${srv.url}/account/ci#r_q1 · exit ${exit}\n`);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
   test('an upgrade refused with HTTP 403 (uvicorn close before accept) is diagnosed through GET /whoami', async () => {
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => () => Response.json(body, { status, headers });
     const cases: Array<[string, () => Response, number, string]> = [
       ['revoked token', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, 'error (auth): authentication failed (Invalid or revoked Velxio CI token)'],
       ['plan not entitled', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker' } }), 3, 'plan not entitled to CI (pro_required)'],
+      ['plan not entitled, hint', json(402, { detail: { error: 'pro_required', feature: 'ci', required_plan: 'maker', upgrade_url: '/pricing?from=ci' } }), 3, '  hint: CI needs No AI, Maker or Pro: SERVER/pricing?from=ci; this token works once the plan is active\n'],
+      ['plan not entitled, L15 body', json(402, { detail: { error: 'pro_required', plans_with_ci: ['maker', 'pro'], upgrade_url: 'https://velxio.dev/pricing?from=ci' } }), 3, '  hint: CI needs Maker or Pro: https://velxio.dev/pricing?from=ci; this token works once the plan is active\n'],
+      ['revoked token, hint', json(401, { detail: 'Invalid or revoked Velxio CI token' }), 3, '  hint: check VELXIO_CLI_TOKEN, or mint a new token at SERVER/account/ci\n'],
       ['CI disabled', json(200, { plan: 'pro', ci_enabled: false }), 5, 'error (ci_disabled): CI is disabled on'],
       ['valid token, socket refused', json(200, { plan: 'pro', ci_enabled: true }), 5, 'refused the CI socket although the token is valid'],
       ['rate limited', json(429, { detail: 'slow down' }, { 'Retry-After': '60' }), 5, 'error (rate_limited): rate limited by the server'],
@@ -210,11 +283,50 @@ describe('protocol walk against a fake server', () => {
       try {
         const code = await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(out) }).done;
         expect({ label, code }).toEqual({ label, code: exit });
-        expect(out.stderrText()).toContain(text);
+        expect(out.stderrText()).toContain(text.replace('SERVER', srv.url));
         expect(srv.httpRequests).toEqual([{ path: '/api/pro/ci/whoami', authorization: `Bearer ${TOKEN}` }]);
       } finally {
         srv.stop();
       }
+    }
+  });
+
+  test('the upgrade and the HTTP diagnosis carry User-Agent velxio-cli/<version> (<os>; <arch>; cli|action)', async () => {
+    const shape = (source: string) => new RegExp(`^velxio-cli/0\\.1\\.0 \\((linux|darwin|win32); (x64|arm64); ${source}\\)$`);
+    const before = process.env.VELXIO_CLI_SOURCE;
+    try {
+      for (const source of ['cli', 'action']) {
+        if (source === 'action') process.env.VELXIO_CLI_SOURCE = 'action';
+        else delete process.env.VELXIO_CLI_SOURCE;
+        // The upgrade itself.
+        const srv = fakeServer(() => {}, { closeOnOpen: [4401, 'token revoked'] });
+        try {
+          await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(capture()) }).done;
+          expect(srv.headers['user-agent']).toMatch(shape(source));
+          expect(srv.headers['user-agent']).toBe(`velxio-cli/0.1.0 (${os.platform()}; ${os.arch()}; ${source})`);
+        } finally {
+          srv.stop();
+        }
+        // The GET /whoami that diagnoses a refused upgrade (apiGet).
+        const agents: Array<string | null> = [];
+        const refused = fakeServer(() => {}, {
+          rejectUpgrade: 403,
+          http: (req) => {
+            agents.push(req.headers.get('user-agent'));
+            return Response.json({ plan: 'pro', ci_enabled: false });
+          },
+        });
+        try {
+          expect(await startSession(request(), { server: refused.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(capture()) }).done).toBe(5);
+          expect(agents.length).toBe(1);
+          expect(agents[0]).toMatch(shape(source));
+        } finally {
+          refused.stop();
+        }
+      }
+    } finally {
+      if (before === undefined) delete process.env.VELXIO_CLI_SOURCE;
+      else process.env.VELXIO_CLI_SOURCE = before;
     }
   });
 
@@ -334,6 +446,199 @@ describe('protocol walk against a fake server', () => {
       expect(writes).toEqual(['hi\n']);
     } finally {
       srv.stop();
+    }
+  });
+});
+
+/** The happy path after run.create, with `during` frames sent before run.end. */
+function walk(during: (send: (o: Record<string, unknown>) => void) => void, welcome: Record<string, unknown> = WELCOME) {
+  return fakeServer((ws, msg, _state, send) => {
+    if (msg.t === 'hello') send(welcome);
+    else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_h1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_h1' });
+    else if (msg.t === 'blobs.done') {
+      during(send);
+      send({ t: 'run.end', status: 'passed', reason: 'plan_complete', exit_code: 0, sim_ms: 100, wall_ms: 100, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_h1' });
+      ws.close(1000);
+    }
+  });
+}
+
+describe('frames the CLI must survive', () => {
+  // A short idle timer: if the CLI chokes on a frame it ends exit 5 quickly instead of hanging the test.
+  const base = { token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), idleTimeoutMs: 1500 };
+
+  test('a welcome without minutes (absent or null) still sends run.create and the run passes', async () => {
+    for (const minutes of [undefined, null]) {
+      const welcome: Record<string, unknown> = { ...WELCOME, minutes };
+      if (minutes === undefined) delete welcome.minutes;
+      const srv = walk(() => {}, welcome);
+      const out = capture();
+      try {
+        const code = await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done;
+        expect({ minutes, code }).toEqual({ minutes, code: 0 });
+        expect(srv.state.received.map((m) => m.t)).toContain('run.create');
+        expect(out.stderrText()).toContain('velxio-cli 0.1.0 · plan pro\n');
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
+  test('a warning without a string message prints its code, in tty and --json, also inside welcome', async () => {
+    const srv = walk(
+      (send) => {
+        send({ t: 'warning', code: 'engine_hint' });
+        send({ t: 'warning', code: 'serial_dropped', message: null });
+      },
+      { ...WELCOME, warnings: [{ code: 'welcome_note' }, null, 'text'] },
+    );
+    try {
+      const out = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      const err = out.stderrText();
+      expect(err).toContain('warning: welcome_note\n');
+      expect(err).toContain('warning: engine_hint\n');
+      expect(err).toContain('warning: serial_dropped\n');
+      expect(err).toContain('PASS ');
+      const json = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new JsonRenderer(json) }).done).toBe(0);
+      const warnings = json.stdoutText().trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.t === 'warning');
+      expect(warnings.map((w) => [w.code, w.message])).toEqual([
+        ['welcome_note', 'welcome_note'],
+        ['engine_hint', 'engine_hint'],
+        ['serial_dropped', 'serial_dropped'],
+      ]);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('a text frame that is not a JSON object (null, a number, a string, an array) is skipped with a warning', async () => {
+    const srv = fakeServer((ws, msg, _state, send) => {
+      if (msg.t === 'hello') send(WELCOME);
+      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_n1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_n1' });
+      else if (msg.t === 'blobs.done') {
+        for (const raw of ['null', '42', '"text"', '[]']) ws.send(raw);
+        send({ t: 'run.end', status: 'passed', reason: 'plan_complete', exit_code: 0, sim_ms: 100, wall_ms: 100, billed_ms: 1000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_n1' });
+        ws.close(1000);
+      }
+    });
+    const out = capture();
+    try {
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      const err = out.stderrText();
+      expect(err.match(/warning: a text frame from the server is not a JSON object \[bad_frame\]\n/g)?.length).toBe(4);
+      expect(err).not.toContain('unknown frame');
+      expect(err).toContain('PASS ');
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('a run.end without status, reason or numbers: ERROR, exit 5, "-" for each number (never NaN or undefined)', async () => {
+    const cases: Array<[Record<string, unknown>, string, number]> = [
+      [{ reason: 'engine_gone', exit_code: 0 }, 'ERROR (engine_gone) in - simulated (- wall) · billed - · exit 5', 5],
+      [{ status: 'limit', exit_code: 43, sim_ms: 4200, wall_ms: 300_000, billed_ms: 4000 }, 'LIMIT (wall_limit) in 4.20 s simulated (300.0 s wall) · billed 4 s · exit 43', 43],
+      [{ status: 'failed', exit_code: 1, sim_ms: 'soon', wall_ms: null, billed_ms: Number.NaN }, 'FAIL in - simulated (- wall) · billed - · exit 1', 1],
+    ];
+    for (const [end, line, code] of cases) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send(WELCOME);
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_e1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_e1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.end', ...end });
+          ws.close(1000);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(code);
+        expect(out.stderrText().trim().split('\n').pop()).toBe(line);
+      } finally {
+        srv.stop();
+      }
+    }
+  });
+
+  test('a serial frame without data is skipped with one warning; the good chunks still print', async () => {
+    const srv = walk((send) => {
+      send({ t: 'serial', board_id: 'uno', data_b64: b64('before '), sim_us: 1 });
+      send({ t: 'serial', board_id: 'uno', sim_us: 2 });
+      send({ t: 'serial', board_id: 'uno', data_b64: null, sim_us: 3 });
+      send({ t: 'serial', board_id: 'uno', data_b64: b64('after\n'), sim_us: 4 });
+    });
+    const out = capture();
+    try {
+      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(0);
+      expect(out.stdoutText()).toBe('before after\n');
+      expect(out.stderrText().match(/skipped a serial frame without data/g)?.length).toBe(1);
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test('an upgrade accepted and never answered ends exit 5 at the connect timer, naming the server', async () => {
+    // Accepts the TCP connection, reads the upgrade request, never answers it.
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+    const server = `http://127.0.0.1:${silent.port}`;
+    const out = capture();
+    try {
+      const done = startSession(request(), { ...base, server, connectTimeoutMs: 300, renderer: new TtyRenderer(out) }).done;
+      // Under Bun's 5 s per-test limit, so a regression fails on this assertion, not on a timeout.
+      const result = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r('still waiting after 3 s'), 3000))]);
+      expect(result).toBe(5);
+      expect(out.stderrText()).toContain(`error (connect): ${server} did not complete the WebSocket upgrade within 0.3 s\n`);
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  test('the connect timer is armed at 20 s when no connectTimeoutMs is given', async () => {
+    expect(CONNECT_TIMEOUT_MS).toBe(20_000);
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {} } });
+    const delays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    // startSession arms the connect timer synchronously; record the delay it asks for.
+    globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+      delays.push(ms ?? 0);
+      return realSetTimeout(fn, ms, ...rest);
+    }) as typeof setTimeout;
+    let session: ReturnType<typeof startSession>;
+    try {
+      session = startSession(request(), { ...base, server: `http://127.0.0.1:${silent.port}`, renderer: new TtyRenderer(capture()) });
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    try {
+      expect(delays).toContain(20_000);
+      session.cancel();
+      expect(await session.done).toBe(130);
+    } finally {
+      silent.stop(true);
+    }
+  });
+
+  test('a 1001 close mid-run reads "going away"; the missed_pongs one names the unanswered pings', async () => {
+    for (const [reason, line] of [
+      ['', 'the server closed the connection (going away)'],
+      ['missed_pongs', 'the server closed the connection after its pings went unanswered (missed_pongs)'],
+    ] as const) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send(WELCOME);
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_g1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_g1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
+          ws.close(1001, reason);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(5);
+        expect(out.stderrText()).toContain(`error (runner_lost): connection lost before run.end: ${line}\n`);
+        expect(out.stderrText()).not.toContain('missed pings');
+      } finally {
+        srv.stop();
+      }
     }
   });
 });

@@ -7,6 +7,7 @@ export const EXIT = {
   QUOTA: 4,
   SERVER: 5,
   TIMEOUT_DEFAULT: 42,
+  LIMIT: 43,
   INTERRUPT: 130,
 } as const;
 

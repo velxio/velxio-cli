@@ -1,5 +1,7 @@
 import { parse as parseToml } from 'smol-toml';
 import { configError } from '../errors.ts';
+import { stripBom } from './text.ts';
+import { tomlErrorHints } from './tomlPath.ts';
 
 /**
  * The documented `wokwi.toml` key set. We read Wokwi's file format with our
@@ -19,9 +21,10 @@ export interface WokwiConfig {
 export function parseWokwiToml(text: string, file = 'wokwi.toml'): WokwiConfig {
   let doc: Record<string, unknown>;
   try {
-    doc = parseToml(text) as Record<string, unknown>;
+    doc = parseToml(stripBom(text)) as Record<string, unknown>;
   } catch (err) {
-    throw configError(`${file}: ${(err as Error).message}`);
+    const message = (err as Error).message;
+    throw configError(`${file}: ${message}`, tomlErrorHints(message));
   }
   const table = doc.wokwi;
   if (!table || typeof table !== 'object' || Array.isArray(table)) {

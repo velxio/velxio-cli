@@ -45,14 +45,14 @@ PASS in 0.41 s simulated (1.2 s wall) · billed 1 s · https://velxio.dev/accoun
 ```
 
 Serial bytes go to stdout untouched; status lines go to stderr. `--json`
-prints one object per line instead; `-q` keeps only serial and errors.
+prints one object per line instead; `-q` keeps only serial, errors and the final verdict line.
 
 ## Commands
 
 | command | what it does |
 |---|---|
 | `velxio-cli [run] [dir]` | run the project in `dir` (default `.`) |
-| `velxio-cli lint [dir]` | local checks only: config, circuit, board, scenario, firmware. No network, no token |
+| `velxio-cli lint [dir]` | local checks: config, circuit, board, scenario, firmware. No token; the network only to look up a board the built-in list refuses (`--offline`: never) |
 | `velxio-cli init [--board kind]` | write a `velxio.toml` and a `diagram.json` with one board |
 | `velxio-cli login` | sign in through the browser and store the token in `$XDG_CONFIG_HOME/velxio/credentials` (env and `--token` win) |
 | `velxio-cli login --ci --name <repo>` | mint a CI token the same way and print it once, for a repository secret |
@@ -165,7 +165,8 @@ per-board cap as the input.
 
 `0` pass · `1` fail · `2` config/lint error or rejected before billing ·
 `3` auth · `4` quota or concurrency · `5` server/runner · `42`
-(`--timeout-exit-code`) budget reached · `130` Ctrl-C. Details in
+(`--timeout-exit-code`) budget reached · `43` wall-clock limit reached ·
+`130` Ctrl-C. Details in
 [docs/exit-codes.md](docs/exit-codes.md).
 
 ## Wokwi CI migration
@@ -210,9 +211,16 @@ bun run snapshot                      # from https://velxio.dev
 bun run snapshot https://velxio.example.com/api/pro/ci/capabilities   # another server
 ```
 
-A board kind the snapshot does not list is an error while the snapshot is
-younger than 30 days; after that the CLI sends it with its firmware
-unconverted and the server decides. `bun run snapshot --check` compares the
+When the snapshot refuses or warns about a board (a kind it does not list,
+a kind it calls planned, an ESP32 board whose chip it does not know), `run`,
+`lint` and `init` ask the server's public `GET /api/pro/ci/capabilities`
+once, with a 5 second limit, and take the server's row for that board: a
+ready row is checked and sent, a planned one is refused with the server's
+label. A board the snapshot accepts never causes that request, and
+`lint --offline` never makes it. When the server cannot be reached the
+snapshot decides, and the refusal says so: a kind it does not list is an
+error while it is younger than 30 days; after that the CLI sends it with
+its firmware unconverted and the server decides. `bun run snapshot --check` compares the
 snapshot with the live document without writing it. Every Monday
 `.github/workflows/snapshot.yml` does that and, when they differ, opens a
 pull request that refreshes it; a person merges it.

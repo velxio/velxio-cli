@@ -4,6 +4,77 @@ Each `## <version>` section is the text of that GitHub release; the release
 workflow refuses a tag without one. A published release is never rebuilt or
 re-uploaded: a broken release is fixed by the next patch version.
 
+## 0.2.4
+
+**Boards.**
+
+- `run`, `lint` and `init` ask the server's public board list before
+  refusing a board the built-in list does not run. A board that is ready on
+  the server is checked and sent; one it calls planned is refused with the
+  server's reason. A board the built-in list runs never causes this request.
+  If the server cannot be reached within 5 seconds, the built-in list decides
+  and the error says the server could not be reached. `lint --offline` never
+  asks.
+- `init` for a board only the server lists writes a part type that `lint`
+  and `run` recognise as that board.
+- ESP32-C5 boards (esp-sensairshuttle) take firmware: a merged C5 image is
+  checked and sent. A board row that names its chip (`target`) is followed,
+  so a new ESP32 chip needs no CLI release. A board on a chip this build
+  does not know is refused with code `unknown_esp_target` and "upgrade the
+  CLI" (it was code `config`).
+
+**Endings and the connection.**
+
+- A run that reaches the server's wall-clock limit ends with
+  `LIMIT (wall_limit)` and exit code 43, even when the server sends no exit
+  code. `--timeout-exit-code` does not change it.
+- The CLI no longer waits forever when a server accepts the connection but
+  never answers the WebSocket upgrade: it gives up after 20 s with exit 5.
+- A `run.end` without a status exits 5 (it could exit 0 under an ERROR
+  line), and a time the server did not send prints `-` instead of NaN.
+- A server warning without a message, a serial frame without data, a
+  welcome without minutes, a null warning or a text frame that is not a
+  JSON object no longer throws a TypeError: the run goes on.
+- A connection the server closes with code 1001 because its pings went
+  unanswered says so (`missed_pongs`); any other 1001 reads "going away".
+
+**Output.**
+
+- Every HTTP request and the WebSocket upgrade send
+  `User-Agent: velxio-cli/<version> (<os>; <arch>; cli)`, with `action` in
+  place of `cli` when the GitHub Action runs the CLI.
+- `-q` keeps the final verdict line (PASS, FAIL, TIMEOUT, LIMIT or ERROR,
+  with the run URL) on stderr; stdout still carries only serial output.
+- Hints print full URLs, for example https://velxio.dev/account/ci.
+- When the plan has no CI, the CLI names the plans that include it (No AI,
+  Maker or Pro, or the list the server sends) and the full pricing URL. At
+  login it adds "then run velxio-cli login again"; at run time and in
+  `whoami` it says the same token works once the plan is active.
+
+**Project files.**
+
+- `velxio.toml`, `wokwi.toml`, `diagram.json`, `.vlx` and scenario files
+  saved with a UTF-8 byte order mark, or as UTF-16 with one (Notepad,
+  Windows PowerShell 5.1), parse. A UTF-16 file without a byte order mark
+  is named as such.
+- A path written with backslashes inside double quotes in `velxio.toml` or
+  `wokwi.toml` (`"build\firmware.hex"`) is refused with "use forward slashes
+  or single quotes" when the run uses it, instead of being read as a control
+  character. When a flag or another key comes first (for example
+  `--firmware` from the GitHub Action), it is a `path_escape` warning and the
+  run goes on.
+- A `.vlx` project with more than one board is refused at lint and run
+  (exit 2, `multi_board`): it needs velxio-cli 0.3.0. It used to end
+  `load_failed` after the queue.
+- A `velxio.toml` whose `board` names a board other than the first board
+  part of its Wokwi diagram is refused at lint and run: only the first board
+  of a Wokwi diagram is simulated. The warning for extra boards says which
+  board runs and which are left out.
+- An unknown top-level table in `velxio.toml`, or a key written above
+  `[velxio]`, is named in a warning. A `[firmware]` table (one firmware per
+  board) needs velxio-cli 0.3.0: it is refused when it is the only firmware,
+  and named in a warning next to `[velxio] firmware` or a `--firmware` flag.
+
 ## 0.2.3
 
 **Security: velxio-cli no longer reads `.env` or `bunfig.toml` from the
