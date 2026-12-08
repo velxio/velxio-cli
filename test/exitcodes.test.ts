@@ -71,6 +71,14 @@ describe('exit codes', () => {
     expect(missing.exitCode).toBe(EXIT.AUTH);
     expect(missing.code).toBe('token_missing');
     expect(missing.hints.join(' ')).toContain('WOKWI_CLI_TOKEN');
+    // The WOKWI hint names the full /account/ci URL of the server the command would use.
+    expect(missing.hints.join(' ')).toContain('mint a vlxci_ token at https://velxio.dev/account/ci');
+    const wokwi = { WOKWI_CLI_TOKEN: 'x', VELXIO_CLI_CREDENTIALS: '/nonexistent/creds' } as NodeJS.ProcessEnv;
+    expect(thrown(() => resolveToken(undefined, { ...wokwi, VELXIO_CLI_SERVER: 'http://127.0.0.1:8123' })).hints.join(' ')).toContain('at http://127.0.0.1:8123/account/ci');
+    expect(thrown(() => resolveToken(undefined, { ...wokwi, VELXIO_CLI_SERVER: 'http://127.0.0.1:8123' }, 'https://ci.example.org')).hints.join(' ')).toContain('at https://ci.example.org/account/ci');
+    // A server that will not resolve does not turn the missing token into another error.
+    const badServer = thrown(() => resolveToken(undefined, wokwi, 'http://plain.example.org'));
+    expect([badServer.code, badServer.hints.join(' ')]).toEqual(['token_missing', expect.stringContaining('at https://velxio.dev/account/ci')]);
     const malformed = thrown(() => resolveToken('vlxci_short', env));
     expect(malformed.exitCode).toBe(EXIT.AUTH);
     expect(malformed.code).toBe('token_malformed');

@@ -26,6 +26,8 @@ export interface FakeAuthOptions {
   whoami?: boolean;
   /** Extra fields of the 402 `detail` (a poll's pro_required, or deviceStatus 402). */
   proRequiredDetail?: Record<string, unknown>;
+  /** The minted token's expires_at; null for a token that lives until revoked. */
+  expiresAt?: string | null;
 }
 
 export const WHOAMI_BODY = {
@@ -89,7 +91,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
               token,
               token_hint: token.slice(0, 12),
               name: opts.name ?? 'velxio-cli on testbox',
-              expires_at: '2027-01-01T00:00:00Z',
+              expires_at: opts.expiresAt === undefined ? '2027-01-01T00:00:00Z' : opts.expiresAt,
               plan: opts.plan ?? 'pro',
             });
         }

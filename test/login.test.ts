@@ -346,6 +346,18 @@ describe('velxio-cli login --ci', () => {
     }
   });
 
+  test('a token without an expiry says where to revoke it, as a full URL', async () => {
+    const s = serve({ expiresAt: null });
+    const c = capture();
+    try {
+      expect(await login({ ci: true }, s, c)).toBe(EXIT.PASS);
+      expect(c.stdout()).toContain(`expires  when you revoke it at ${s.url}/account/ci\n`);
+    } finally {
+      s.stop();
+      c.cleanup();
+    }
+  });
+
   test('--ci --json carries the token in one object and says it was not stored', async () => {
     const s = serve();
     const c = capture();

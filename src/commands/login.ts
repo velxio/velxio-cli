@@ -3,6 +3,7 @@ import { CliError, configError, EXIT } from '../errors.ts';
 import { credentialsPath, readCredentials, resolveServer, TOKEN_RE, tokenHint, writeCredentials } from '../credentials.ts';
 import { VERSION } from '../version.ts';
 import { pollDeviceToken, startDeviceAuth, type DeviceToken } from '../client/device.ts';
+import { siteUrl } from '../client/http.ts';
 import { openBrowser as realOpenBrowser } from '../ui/browser.ts';
 import type { Output, Renderer } from '../ui/types.ts';
 import { apiGet, makeRenderer, reportError, type CommonOptions } from './common.ts';
@@ -70,7 +71,7 @@ function reportCiToken(r: Renderer, tok: DeviceToken, server: string): number {
   r.info(`token    ${tok.token}`);
   if (tok.name) r.info(`name     ${tok.name}`);
   if (tok.plan) r.info(`plan     ${tok.plan}`);
-  r.info(`expires  ${tok.expires_at ?? 'when you revoke it at /account/ci'}`);
+  r.info(`expires  ${tok.expires_at ?? `when you revoke it at ${siteUrl(server, '/account/ci')}`}`);
   r.info('');
   r.info('This token is shown once and is not stored anywhere on this machine.');
   r.info('Copy it now; if you lose it, run `velxio-cli login --ci` again and revoke the old one.');
