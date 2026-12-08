@@ -1,4 +1,5 @@
 import { CliError } from '../errors.ts';
+import { SNAPSHOT_TABLE, type BoardTable } from '../capabilities/index.ts';
 import { fetchLiveBoards, LIVE_TIMEOUT_MS, overlayLive, readyOnServerNote, unreachableNote, type LiveBoards } from '../capabilities/live.ts';
 import { prepareRun, type PreparedRun, type RunFlags } from '../client/request.ts';
 
@@ -13,6 +14,8 @@ export interface BoardGate {
   /** `lint --offline`: never ask, the built-in list decides. */
   offline?: boolean;
   timeoutMs?: number;
+  /** The built-in list (tests give their own). */
+  base?: BoardTable;
 }
 
 export async function askServer(gate: BoardGate): Promise<LiveBoards> {
@@ -36,10 +39,11 @@ export function withNote(err: CliError, note: string): CliError {
  * server cannot be asked, the first answer stands and says so.
  */
 export async function prepareRunAsking(dirArg: string, flags: RunFlags, gate: BoardGate): Promise<PreparedRun> {
+  const base = gate.base ?? SNAPSHOT_TABLE;
   let first: PreparedRun | null = null;
   let refusal: CliError | null = null;
   try {
-    first = prepareRun(dirArg, flags);
+    first = prepareRun(dirArg, flags, base);
   } catch (err) {
     if (!(err instanceof CliError) || !BOARD_REFUSALS.has(err.code)) throw err;
     refusal = err;
@@ -57,7 +61,7 @@ export async function prepareRunAsking(dirArg: string, flags: RunFlags, gate: Bo
     return { ...first!, warnings: first!.warnings.map((w) => (BOARD_WARNINGS.has(w.code) ? { ...w, message: `${w.message}; ${note}` } : w)) };
   }
 
-  const overlay = overlayLive(live.rows);
+  const overlay = overlayLive(live.rows, base);
   let prepared: PreparedRun;
   try {
     prepared = prepareRun(dirArg, flags, overlay.table);

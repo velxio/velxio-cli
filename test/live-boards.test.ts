@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
-import { snapshot, SNAPSHOT_TABLE, type BoardCapability } from '../src/capabilities/index.ts';
+import { boardTable, snapshot, SNAPSHOT_TABLE, type BoardCapability } from '../src/capabilities/index.ts';
 import { CAPABILITIES_PATH, fetchLiveBoards, forgetLiveBoards, LIVE_TIMEOUT_MS, overlayLive } from '../src/capabilities/live.ts';
 import { prepareRun, type RunFlags } from '../src/client/request.ts';
 import { prepareRunAsking } from '../src/commands/boardGate.ts';
@@ -307,6 +307,34 @@ describe('the board gate asks the server only when the built-in list refuses or 
       forgetLiveBoards();
       const e = await rejected(prepareRunAsking(dir, { ...FLAGS, firmware: 's3.bin' }, { server: () => srv.url }));
       expect(e.message).toContain('built for esp32s3, but the board is esp32c3');
+    } finally {
+      srv.stop();
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('a ready row whose ESP32 chip this build does not know (C4 with C5)', () => {
+  test('the server row that names the chip is used; without the server, the refusal says so', async () => {
+    // A built-in list where esp32-c3 runs on an engine this build cannot map.
+    const rows = snapshot.boards.map((b) => (b.kind === 'esp32-c3' ? { ...b, engine: 'esp32c3js-next' } : b));
+    const base = boardTable(rows, snapshot.unsupported_wokwi_types, () => false);
+    const dir = tmpProject({
+      'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.bin"\n',
+      'diagram.json': JSON.stringify({ version: 1, parts: [{ id: 'c3', type: 'board-esp32-c3-devkitm-1' }], connections: [] }),
+      'fw.bin': buildMergedImage(5, 0x0),
+    });
+    const srv = liveServer({ 'esp32-c3': { engine: 'esp32c3js-next', target: 'esp32c3' } });
+    const dead = liveServer({});
+    const deadUrl = dead.url;
+    dead.stop();
+    try {
+      expect(thrown(() => prepareRun(dir, FLAGS, base)).code).toBe('unknown_esp_target');
+      const prepared = await prepareRunAsking(dir, FLAGS, { server: () => srv.url, base });
+      expect(prepared.request.create.firmware).toEqual([{ board_id: 'c3', blob: 'fw-c3', format: 'esp-merged' }]);
+      const e = await rejected(prepareRunAsking(dir, FLAGS, { server: () => deadUrl, base }));
+      expect(e.code).toBe('unknown_esp_target');
+      expect(e.message).toContain(`whose ESP32 chip this CLI build does not know; could not reach ${deadUrl} to check`);
     } finally {
       srv.stop();
       rmTmp(dir);
