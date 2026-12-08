@@ -60,6 +60,9 @@ export function describeClose(code: number, reason: string): string {
     case 4400:
       return `protocol error: the server closed the socket${r}`;
     case 1001:
+      // The API closes a CLI socket 1001 "missed_pongs" after its pings go
+      // unanswered (ci/ws.py CLOSE_MISSED_PONG); any other 1001 is going away.
+      if (reason === 'missed_pongs') return `the server closed the connection after its pings went unanswered${r}`;
       return `the server closed the connection (going away)${r}`;
     case 1006:
       return `connection closed abnormally${r}`;

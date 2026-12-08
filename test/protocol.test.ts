@@ -545,22 +545,27 @@ describe('frames the CLI must survive', () => {
     }
   });
 
-  test('a 1001 close mid-run reads "going away", not "missed pings"', async () => {
-    const srv = fakeServer((ws, msg, _state, send) => {
-      if (msg.t === 'hello') send(WELCOME);
-      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_g1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_g1' });
-      else if (msg.t === 'blobs.done') {
-        send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
-        ws.close(1001);
+  test('a 1001 close mid-run reads "going away"; the missed_pongs one names the unanswered pings', async () => {
+    for (const [reason, line] of [
+      ['', 'the server closed the connection (going away)'],
+      ['missed_pongs', 'the server closed the connection after its pings went unanswered (missed_pongs)'],
+    ] as const) {
+      const srv = fakeServer((ws, msg, _state, send) => {
+        if (msg.t === 'hello') send(WELCOME);
+        else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_g1', budget_ms: 3000, reserved_ms: 3000, queue_position: 0, run_url: '/account/ci#r_g1' });
+        else if (msg.t === 'blobs.done') {
+          send({ t: 'run.state', state: 'running', sim_ms: 0, wall_ms: 1 });
+          ws.close(1001, reason);
+        }
+      });
+      const out = capture();
+      try {
+        expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(5);
+        expect(out.stderrText()).toContain(`error (runner_lost): connection lost before run.end: ${line}\n`);
+        expect(out.stderrText()).not.toContain('missed pings');
+      } finally {
+        srv.stop();
       }
-    });
-    const out = capture();
-    try {
-      expect(await startSession({ ...request(), blobs: [] }, { ...base, server: srv.url, renderer: new TtyRenderer(out) }).done).toBe(5);
-      expect(out.stderrText()).toContain('error (runner_lost): connection lost before run.end: the server closed the connection (going away)\n');
-      expect(out.stderrText()).not.toContain('missed pings');
-    } finally {
-      srv.stop();
     }
   });
 });

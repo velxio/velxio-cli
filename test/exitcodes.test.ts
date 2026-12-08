@@ -20,9 +20,11 @@ describe('exit codes', () => {
     for (const c of [4429, 4503, 4400, 1001, 1006, 1011, 1008]) expect(exitCodeForClose(c)).toBe(5);
   });
 
-  test('a 1001 close (a stopping API process) reads "going away", not "missed pings"', () => {
+  test('a 1001 close reads "going away"; with reason missed_pongs it names the unanswered pings', () => {
     expect(describeClose(1001, '')).toBe('the server closed the connection (going away)');
     expect(describeClose(1001, 'restart')).toBe('the server closed the connection (going away) (restart)');
+    // Today's server sends 1001 to a CLI socket only for this (ci/ws.py CLOSE_MISSED_PONG).
+    expect(describeClose(1001, 'missed_pongs')).toBe('the server closed the connection after its pings went unanswered (missed_pongs)');
   });
 
   test('run.end: status decides; timeout takes the flag; user cancel is 130', () => {
