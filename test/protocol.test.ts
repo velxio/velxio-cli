@@ -244,6 +244,45 @@ describe('protocol walk against a fake server', () => {
     }
   });
 
+  test('the upgrade and the HTTP diagnosis carry User-Agent velxio-cli/<version> (<os>; <arch>; cli|action)', async () => {
+    const shape = (source: string) => new RegExp(`^velxio-cli/0\\.1\\.0 \\((linux|darwin|win32); (x64|arm64); ${source}\\)$`);
+    const before = process.env.VELXIO_CLI_SOURCE;
+    try {
+      for (const source of ['cli', 'action']) {
+        if (source === 'action') process.env.VELXIO_CLI_SOURCE = 'action';
+        else delete process.env.VELXIO_CLI_SOURCE;
+        // The upgrade itself.
+        const srv = fakeServer(() => {}, { closeOnOpen: [4401, 'token revoked'] });
+        try {
+          await startSession(request(), { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(capture()) }).done;
+          expect(srv.headers['user-agent']).toMatch(shape(source));
+          expect(srv.headers['user-agent']).toBe(`velxio-cli/0.1.0 (${os.platform()}; ${os.arch()}; ${source})`);
+        } finally {
+          srv.stop();
+        }
+        // The GET /whoami that diagnoses a refused upgrade (apiGet).
+        const agents: Array<string | null> = [];
+        const refused = fakeServer(() => {}, {
+          rejectUpgrade: 403,
+          http: (req) => {
+            agents.push(req.headers.get('user-agent'));
+            return Response.json({ plan: 'pro', ci_enabled: false });
+          },
+        });
+        try {
+          expect(await startSession(request(), { server: refused.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 42, interactive: false, serialLogFile: null, outputDir: os.tmpdir(), renderer: new TtyRenderer(capture()) }).done).toBe(5);
+          expect(agents.length).toBe(1);
+          expect(agents[0]).toMatch(shape(source));
+        } finally {
+          refused.stop();
+        }
+      }
+    } finally {
+      if (before === undefined) delete process.env.VELXIO_CLI_SOURCE;
+      else process.env.VELXIO_CLI_SOURCE = before;
+    }
+  });
+
   test('cli_outdated is shown once: the server warning wins over the local check', async () => {
     const outdated = { code: 'cli_outdated', message: 'velxio-cli 0.1.0 is older than 1.0.0.', detail: { min_version: '1.0.0' } };
     for (const warnings of [[outdated], []]) {

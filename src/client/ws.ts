@@ -6,6 +6,7 @@ import { wsUrl } from '../credentials.ts';
 import { BLOB_CHUNK_BYTES, SUBPROTOCOL, WS_PATH, type ClientMessage, type RunCreate, type ScreenshotMsg, type ServerMessage } from '../protocol/messages.ts';
 import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../protocol/exitCodes.ts';
 import { diagnoseRefusedSocket } from './handshake.ts';
+import { userAgent } from './http.ts';
 import type { ScreenshotSpec } from '../scenario/scenario.ts';
 import type { ProjectSummary, Renderer } from '../ui/types.ts';
 
@@ -107,7 +108,7 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
   try {
     ws = new WebSocket(url, {
       protocols: [SUBPROTOCOL],
-      headers: { Authorization: `Bearer ${opts.token}`, 'X-Velxio-Cli-Version': opts.cliVersion },
+      headers: { Authorization: `Bearer ${opts.token}`, 'User-Agent': userAgent(opts.cliVersion), 'X-Velxio-Cli-Version': opts.cliVersion },
     } as unknown as string[]);
   } catch (err) {
     r.error(`cannot open ${url}: ${(err as Error).message}`, [], 'connect', EXIT.SERVER);

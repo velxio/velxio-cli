@@ -1,6 +1,18 @@
+import os from 'node:os';
 import { CliError, EXIT } from '../errors.ts';
 
 const HTTP_TIMEOUT_MS = 15_000;
+
+/**
+ * `velxio-cli/0.2.4 (linux; x64; cli)`, sent on every HTTP request and on the
+ * WebSocket upgrade so the server can tell versions, systems and the GitHub
+ * Action apart. `action` when VELXIO_CLI_SOURCE=action (the Action sets it),
+ * the same rule as run.create's options.source.
+ */
+export function userAgent(cliVersion: string, env: NodeJS.ProcessEnv = process.env): string {
+  const source = env.VELXIO_CLI_SOURCE === 'action' ? 'action' : 'cli';
+  return `velxio-cli/${cliVersion} (${os.platform()}; ${os.arch()}; ${source})`;
+}
 
 /** FastAPI puts the reason in `detail` (a string, or the 402 body's object). */
 function errorDetail(body: unknown): string {
@@ -17,7 +29,7 @@ function errorDetail(body: unknown): string {
  * and the network exit 5. `code` tells the cases apart for the caller.
  */
 export async function apiGet(server: string, pathname: string, token: string | null, cliVersion: string): Promise<unknown> {
-  const headers: Record<string, string> = { Accept: 'application/json', 'X-Velxio-Cli-Version': cliVersion };
+  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': userAgent(cliVersion), 'X-Velxio-Cli-Version': cliVersion };
   if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
@@ -74,7 +86,7 @@ export async function apiPost(server: string, pathname: string, payload: unknown
   try {
     res = await fetch(`${server}${pathname}`, {
       method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Velxio-Cli-Version': cliVersion },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': userAgent(cliVersion), 'X-Velxio-Cli-Version': cliVersion },
       body: JSON.stringify(payload),
       signal: sig,
     });

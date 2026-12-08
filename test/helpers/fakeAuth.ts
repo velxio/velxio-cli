@@ -44,6 +44,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
   const pollAt: number[] = [];
   const paths: string[] = [];
   const cliVersions: string[] = [];
+  const userAgents: string[] = [];
   let polls = 0;
 
   const server = Bun.serve({
@@ -52,6 +53,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
       const url = new URL(req.url);
       paths.push(url.pathname);
       cliVersions.push(req.headers.get('x-velxio-cli-version') ?? '');
+      userAgents.push(req.headers.get('user-agent') ?? '');
       if (url.pathname === '/api/pro/ci/auth/device') {
         deviceRequests.push((await req.json()) as Record<string, unknown>);
         if (opts.deviceStatus) return Response.json({ detail: { error: 'nope' } }, { status: opts.deviceStatus });
@@ -105,6 +107,7 @@ export function fakeAuthServer(opts: FakeAuthOptions = {}) {
     pollAt,
     paths,
     cliVersions,
+    userAgents,
     get polls() {
       return polls;
     },

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { loginCommand, type LoginIo, type LoginOptions } from '../src/commands/login.ts';
 import { readCredentials } from '../src/credentials.ts';
 import { EXIT } from '../src/errors.ts';
+import { VERSION } from '../src/version.ts';
 import { FAKE_TOKEN, fakeAuthServer, type FakeAuthOptions } from './helpers/fakeAuth.ts';
 import { rmTmp } from './helpers/tmp.ts';
 
@@ -95,6 +96,32 @@ describe('velxio-cli login (device flow, PROTOCOL.md 1.7)', () => {
     } finally {
       s.stop();
       c.cleanup();
+    }
+  });
+
+  test('every request of the flow carries User-Agent velxio-cli/<version> (<os>; <arch>; cli|action)', async () => {
+    const ua = (source: string) => new RegExp(`^velxio-cli/${VERSION.replace(/\./g, '\\.')} \\((linux|darwin|win32); (x64|arm64); ${source}\\)$`);
+    const before = process.env.VELXIO_CLI_SOURCE;
+    try {
+      for (const source of ['cli', 'action']) {
+        if (source === 'action') process.env.VELXIO_CLI_SOURCE = 'action';
+        else delete process.env.VELXIO_CLI_SOURCE;
+        const s = serve({ polls: ['pending', 'ok'] });
+        const c = capture();
+        try {
+          expect(await login({}, s, c)).toBe(EXIT.PASS);
+          // device, two polls, whoami
+          expect(s.paths).toEqual(['/api/pro/ci/auth/device', '/api/pro/ci/auth/token', '/api/pro/ci/auth/token', '/api/pro/ci/whoami']);
+          for (const got of s.userAgents) expect(got).toMatch(ua(source));
+          expect(s.userAgents[0]).toBe(`velxio-cli/${VERSION} (${os.platform()}; ${os.arch()}; ${source})`);
+        } finally {
+          s.stop();
+          c.cleanup();
+        }
+      }
+    } finally {
+      if (before === undefined) delete process.env.VELXIO_CLI_SOURCE;
+      else process.env.VELXIO_CLI_SOURCE = before;
     }
   });
 
