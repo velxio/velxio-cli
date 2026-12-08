@@ -1,11 +1,11 @@
 import path from 'node:path';
 import { CliError, EXIT } from '../errors.ts';
 import { resolveServer, resolveToken } from '../credentials.ts';
-import { prepareRun } from '../client/request.ts';
 import { startSession, type Session } from '../client/ws.ts';
 import { VERSION } from '../version.ts';
 import type { Output } from '../ui/types.ts';
 import { makeRenderer, reportError, type CommonOptions } from './common.ts';
+import { prepareRunAsking } from './boardGate.ts';
 
 export interface RunOptions extends CommonOptions {
   elf?: string;
@@ -45,7 +45,7 @@ export async function runCommand(dirArg: string, opts: RunOptions, io: RunIo): P
     }
     const token = resolveToken(opts.token, env);
     const server = resolveServer(opts.server, env);
-    const prepared = prepareRun(dirArg, {
+    const prepared = await prepareRunAsking(dirArg, {
       diagramFile: opts.diagramFile,
       projectFile: opts.projectFile,
       firmware: opts.firmware,
@@ -62,7 +62,7 @@ export async function runCommand(dirArg: string, opts: RunOptions, io: RunIo): P
       allowUnsupported: !!opts.allowUnsupported,
       source: env.VELXIO_CLI_SOURCE === 'action' ? 'action' : 'cli',
       requireFirmware: true,
-    });
+    }, { server: () => server });
     for (const w of prepared.warnings) r.warning(w, 'cli');
     if (opts.interactive && !io.stdinIsTTY) r.warning({ code: 'interactive_no_tty', message: '--interactive without a terminal: stdin is forwarded until it closes' }, 'cli');
     if (opts.interactive && prepared.request.create.plan.some((s) => s.kind === 'write-serial')) {

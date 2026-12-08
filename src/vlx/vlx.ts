@@ -1,5 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
-import { boardByKind, isReady, isSnapshotStale, notRunnableHints, waitingFor, type BoardCapability } from '../capabilities/index.ts';
+import { isReady, notRunnableHints, waitingFor, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 
 /**
  * VlxPayload envelope as velxio/frontend/src/utils/vlxFile.ts writes it
@@ -67,11 +67,11 @@ export function parseVlx(text: string, file = 'project.vlx'): VlxPayload {
   return d as unknown as VlxPayload;
 }
 
-export function analyseVlx(payload: VlxPayload, file = 'project.vlx'): VlxAnalysis {
+export function analyseVlx(payload: VlxPayload, file = 'project.vlx', table: BoardTable = SNAPSHOT_TABLE): VlxAnalysis {
   const warnings: Warning[] = [];
-  const stale = isSnapshotStale();
+  const stale = table.isStale();
   const boards: VlxBoard[] = payload.boards.map((b) => {
-    const capability = boardByKind(b.boardKind);
+    const capability = table.boardByKind(b.boardKind);
     if (!capability) {
       const msg = `${file}: board "${b.id}" kind ${b.boardKind} is not in this CLI's board list`;
       if (stale) warnings.push({ code: 'unknown_board_type', message: `${msg}; the server decides` });

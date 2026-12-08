@@ -13,6 +13,8 @@
  *   POST /api/pro/ci/auth/device    a device code
  *   POST /api/pro/ci/auth/token     pending on the first poll, the token on the second
  *   GET  /api/pro/ci/whoami         the identity, for the stub's token only
+ *   GET  /api/pro/ci/capabilities   a board table with one row, STUB_LIVE_BOARD,
+ *                                   ready here and in no built-in list (C4)
  *   GET  /download/<tag>/<file>     a file of `downloadDir`, for the installers
  *
  * Every request is logged, so a check can also assert that nothing arrived.
@@ -22,6 +24,15 @@ import path from 'node:path';
 
 export const STUB_TOKEN = 'vlxci_' + '5a0b'.repeat(10);
 export const STUB_RUN_ID = 'r_smoke0000001';
+/** A kind no built-in board list will ever have: lint must ask the stub about it. */
+export const STUB_LIVE_BOARD = 'smoke-live-board';
+
+const CAPABILITIES = {
+  version: 1,
+  boards: [
+    { kind: STUB_LIVE_BOARD, label: 'Smoke live board', family: 'avr', engine: 'avr8js', wokwi_types: [], formats: ['hex'], status: 'ready', clock: 'sim', supported_in: null, warnings: [] },
+  ],
+};
 
 export type StubMode = 'pass' | 'quota';
 
@@ -95,6 +106,7 @@ export function startStub(opts: StubOptions = {}) {
         if (polls === 1) return Response.json({ error: 'authorization_pending' }, { status: 428 });
         return Response.json({ token: STUB_TOKEN, token_hint: STUB_TOKEN.slice(0, 12), name: 'velxio-cli smoke', expires_at: '2030-01-01T00:00:00Z', plan: 'pro' });
       }
+      if (url.pathname === '/api/pro/ci/capabilities' && req.method === 'GET') return Response.json(CAPABILITIES);
       if (url.pathname === '/api/pro/ci/whoami') {
         if (authorization !== `Bearer ${STUB_TOKEN}`) return Response.json({ detail: { error: 'bad_token' } }, { status: 401 });
         return Response.json(WHOAMI);

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { configError, type Warning } from '../errors.ts';
-import { LIMITS, type BoardCapability } from '../capabilities/index.ts';
+import { LIMITS, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 import { resolveProject, resolvePath, type ResolvedProject, type ResolveFlags } from '../config/resolve.ts';
 import { analyseDiagram, parseDiagram } from '../diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../vlx/vlx.ts';
@@ -75,9 +75,11 @@ export function describeStep(s: PlanStep, screenshotTarget?: string | null): str
 
 /**
  * Everything `run` needs before the socket opens, which is also everything
- * `lint` checks: config, circuit, board, scenario, firmware, sizes.
+ * `lint` checks: config, circuit, board, scenario, firmware, sizes. `table`
+ * is the board list to check against (commands/boardGate.ts passes the
+ * server's rows over the built-in ones when the built-in list refuses).
  */
-export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
+export function prepareRun(dirArg: string, flags: RunFlags, table: BoardTable = SNAPSHOT_TABLE): PreparedRun {
   const project = resolveProject(dirArg, flags);
   const warnings: Warning[] = [...project.warnings];
   const checks: string[] = [];
@@ -93,7 +95,7 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
   fileSize(project.circuit.path, LIMITS.max_diagram_bytes, 'circuit');
   if (project.circuit.kind === 'diagram') {
     const diagram = parseDiagram(fs.readFileSync(project.circuit.path, 'utf8'), circuitFile);
-    const a = analyseDiagram(diagram, circuitFile);
+    const a = analyseDiagram(diagram, circuitFile, table);
     warnings.push(...a.warnings);
     boards = a.boards;
     partIds = a.partIds;
@@ -109,7 +111,7 @@ export function prepareRun(dirArg: string, flags: RunFlags): PreparedRun {
     }
   } else {
     const payload = parseVlx(fs.readFileSync(project.circuit.path, 'utf8'), circuitFile);
-    const a = analyseVlx(payload, circuitFile);
+    const a = analyseVlx(payload, circuitFile, table);
     warnings.push(...a.warnings);
     boards = a.boards;
     partIds = a.partIds;

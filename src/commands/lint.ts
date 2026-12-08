@@ -1,7 +1,8 @@
 import { EXIT } from '../errors.ts';
-import { prepareRun } from '../client/request.ts';
+import { resolveServer } from '../credentials.ts';
 import type { Output } from '../ui/types.ts';
 import { makeRenderer, reportError, type CommonOptions } from './common.ts';
+import { prepareRunAsking } from './boardGate.ts';
 
 export interface LintOptions extends CommonOptions {
   diagramFile?: string;
@@ -15,13 +16,19 @@ export interface LintOptions extends CommonOptions {
   screenshotTime?: number;
   screenshotFile?: string;
   screenshotTolerance?: number;
+  /** Never ask the server about a board the built-in list refuses. */
+  offline?: boolean;
 }
 
-/** Local checks only: no network, no token. Exit 0 or 2. */
-export function lintCommand(dirArg: string, opts: LintOptions, out: Output): number {
+/**
+ * Local checks, no token. Exit 0 or 2. The network is used for one thing: a
+ * board the built-in list refuses or warns about is looked up in the server's
+ * public board table (never with --offline).
+ */
+export async function lintCommand(dirArg: string, opts: LintOptions, out: Output, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const r = makeRenderer(opts, out);
   try {
-    const prepared = prepareRun(dirArg, {
+    const prepared = await prepareRunAsking(dirArg, {
       diagramFile: opts.diagramFile,
       projectFile: opts.projectFile,
       firmware: opts.firmware,
@@ -38,7 +45,7 @@ export function lintCommand(dirArg: string, opts: LintOptions, out: Output): num
       allowUnsupported: false,
       source: 'cli',
       requireFirmware: false,
-    });
+    }, { server: () => resolveServer(opts.server, env), offline: !!opts.offline });
     for (const w of prepared.warnings) r.warning(w, 'cli');
     if (r.json) {
       r.info('', { t: 'lint', ok: true, board: prepared.boardKind, checks: prepared.checks, warnings: prepared.warnings, blobs: prepared.request.blobs.map((b) => ({ name: b.name, size: b.bytes.length })), plan: prepared.request.create.plan });

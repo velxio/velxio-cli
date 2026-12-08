@@ -15,7 +15,7 @@ import {
   trimTrailingFf,
 } from '../src/firmware/esp32.ts';
 import { prepareFirmware, prepareFirmwareForUnknownBoard, sniff } from '../src/firmware/detect.ts';
-import { boardByKind, type Family } from '../src/capabilities/index.ts';
+import { boardByKind, ESP_TARGETS, espTargetOf, type BoardCapability, type Family } from '../src/capabilities/index.ts';
 import { CliError } from '../src/errors.ts';
 import { buildEspImage, buildMergedImage, buildElf32, buildUf2, sampleHex } from './helpers/binaries.ts';
 import { rmTmp, tmpProject } from './helpers/tmp.ts';
@@ -205,6 +205,54 @@ describe('sniff + family dispatch', () => {
       expect(() => prepareFirmware({ path: path.join(dir, 'a.hex'), role: 'firmware', origin: 't' }, pico)).toThrow(/Intel HEX cannot run on a RP2040/);
       expect(() => prepareFirmware({ path: path.join(dir, 'a.bin'), role: 'elf', origin: '--elf' }, pico)).toThrow(/given as an ELF/);
       expect(() => prepareFirmware({ path: path.join(dir, 'missing.hex'), role: 'firmware', origin: 't' }, uno)).toThrow(/not found/);
+    } finally {
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('the ESP32-C5 and the chip a row publishes (C5)', () => {
+  test('every chip this build knows has an id and a bootloader offset', () => {
+    expect(Object.keys(ESP_CHIP_IDS).sort()).toEqual([...ESP_TARGETS].sort());
+    expect(Object.keys(ESP_BOOTLOADER_OFFSET).sort()).toEqual([...ESP_TARGETS].sort());
+  });
+
+  test('a merged C5 image for esp-sensairshuttle (esp32c5js) goes as esp-merged', () => {
+    const board = boardByKind('esp-sensairshuttle')!;
+    expect(board.engine).toBe('esp32c5js');
+    expect(espTargetOf(board)).toBe('esp32c5');
+    const dir = tmpProject({ 'c5.bin': buildMergedImage(23, 0x2000), 'p4.bin': buildMergedImage(18, 0x2000) });
+    try {
+      const fw = prepareFirmware({ path: path.join(dir, 'c5.bin'), role: 'firmware', origin: 't' }, board);
+      expect(fw.format).toBe('esp-merged');
+      expect(fw.sniffed).toBe('esp-image');
+      // The same layout for another chip (the P4 also boots at 0x2000) is still told apart.
+      const p4 = thrown(() => prepareFirmware({ path: path.join(dir, 'p4.bin'), role: 'firmware', origin: 't' }, board));
+      expect(p4.code).toBe('firmware_format_mismatch');
+      expect(p4.message).toContain('built for esp32p4, but the board is esp32c5');
+    } finally {
+      rmTmp(dir);
+    }
+  });
+
+  test('a row that publishes its target wins over the engine; one this build does not know is refused, not guessed', () => {
+    const base = boardByKind('esp32-c3')!;
+    const onNewEngine: BoardCapability = { ...base, kind: 'future-c3', engine: 'esp32c3js-next', target: 'esp32c3' };
+    expect(espTargetOf(onNewEngine)).toBe('esp32c3');
+    expect(ESP_CHIP_IDS[espTargetOf(onNewEngine)!]).toBe(5);
+    expect(espTargetOf({ ...boardByKind('esp32-s3')!, target: 'esp32c3' })).toBe('esp32c3');
+    const dir = tmpProject({ 'c3.bin': buildMergedImage(5, 0x0), 's3.bin': buildMergedImage(9, 0x0) });
+    const ref = (f: string) => ({ path: path.join(dir, f), role: 'firmware' as const, origin: 't' });
+    try {
+      expect(prepareFirmware(ref('c3.bin'), onNewEngine).format).toBe('esp-merged');
+      expect(() => prepareFirmware(ref('s3.bin'), onNewEngine)).toThrow(/built for esp32s3, but the board is esp32c3/);
+      const unknownChip = thrown(() => prepareFirmware(ref('c3.bin'), { ...base, kind: 'future-c61', target: 'esp32c61' }));
+      expect(unknownChip.code).toBe('unknown_esp_target');
+      expect(unknownChip.message).toBe('board future-c61 targets esp32c61, a chip this CLI build cannot check firmware for');
+      expect(unknownChip.hints).toEqual(['upgrade the CLI']);
+      const unknownEngine = thrown(() => prepareFirmware(ref('c3.bin'), { ...base, kind: 'future-h2', engine: 'esp32h2js' }));
+      expect(unknownEngine.code).toBe('unknown_esp_target');
+      expect(unknownEngine.message).toBe('board future-h2 runs on engine esp32h2js, whose ESP32 chip this CLI build does not know');
     } finally {
       rmTmp(dir);
     }

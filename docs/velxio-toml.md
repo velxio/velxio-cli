@@ -48,7 +48,11 @@ Unknown part types are a warning (the server decides). Board types Velxio
 has no simulation for, and boards planned for a later phase, fail with
 `board_not_supported_in_ci`, naming the type and the phase. A board kind
 this CLI build does not know is an error while its board list is younger
-than 30 days, and a "the server decides" warning after that.
+than 30 days, and a "the server decides" warning after that. Before any of
+these refusals the CLI asks the server's public board table (the one
+`velxio-cli boards` prints) and follows it for that board: ready there, it
+runs; planned there, the error carries the server's label. When the server
+cannot be reached, the rules above apply and the error says so.
 
 ## .vlx
 
