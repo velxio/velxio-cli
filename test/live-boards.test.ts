@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
+import fs from 'node:fs';
+import path from 'node:path';
 import { boardTable, snapshot, SNAPSHOT_TABLE, type BoardCapability } from '../src/capabilities/index.ts';
 import { CAPABILITIES_PATH, fetchLiveBoards, forgetLiveBoards, LIVE_TIMEOUT_MS, overlayLive } from '../src/capabilities/live.ts';
 import { prepareRun, type RunFlags } from '../src/client/request.ts';
 import { prepareRunAsking } from '../src/commands/boardGate.ts';
 import { runCommand } from '../src/commands/run.ts';
 import { lintCommand } from '../src/commands/lint.ts';
+import { initCommand } from '../src/commands/init.ts';
+import { USER_AGENT } from '../src/version.ts';
 import type { Output } from '../src/ui/types.ts';
 import { buildMergedImage, sampleHex } from './helpers/binaries.ts';
 import { fakeServer, WELCOME } from './helpers/fakeServer.ts';
@@ -67,11 +71,21 @@ function liveServer(changes: Record<string, Partial<BoardCapability>>, opts: { s
   const boards: BoardCapability[] = snapshot.boards.map((b) => (changes[b.kind] ? { ...b, ...changes[b.kind] } : b));
   for (const [kind, row] of Object.entries(changes)) if (!snapshot.boards.some((b) => b.kind === kind)) boards.push({ ...FUTURE_ROW, kind, ...row });
   const doc = { version: 1, boards, steps: snapshot.steps, limits: snapshot.limits };
-  return fakeServer(opts.ws ?? (() => {}), {
-    http: (_req, url) =>
-      url.pathname === CAPABILITIES_PATH ? new Response(opts.body ?? JSON.stringify(doc), { status: opts.status ?? 200, headers: { 'content-type': 'application/json' } }) : new Response('nope', { status: 404 }),
+  const userAgents: Array<string | null> = [];
+  const srv = fakeServer(opts.ws ?? (() => {}), {
+    http: (req, url) => {
+      userAgents.push(req.headers.get('user-agent'));
+      return url.pathname === CAPABILITIES_PATH ? new Response(opts.body ?? JSON.stringify(doc), { status: opts.status ?? 200, headers: { 'content-type': 'application/json' } }) : new Response('nope', { status: 404 });
+    },
   });
+  return Object.assign(srv, { userAgents });
 }
+
+const DAY_MS = 86_400_000;
+/** The clock the day after the bundled list was made: it is fresh, whatever today's date. */
+const FRESH = new Date(Date.parse(snapshot.generated_at) + DAY_MS);
+/** ... and 31 days after: it is stale (unknown kinds are a warning). */
+const STALE = new Date(Date.parse(snapshot.generated_at) + 31 * DAY_MS);
 
 function capture(): Output & { out: () => string; err: () => string } {
   let out = '';
@@ -83,6 +97,13 @@ function capture(): Output & { out: () => string; err: () => string } {
     err: () => err,
   };
 }
+
+// Every test runs with a fresh built-in list unless it moves the clock itself:
+// by the wall clock the list goes stale 30 days after it was made, and a
+// weekly refresh with no board change does not move generated_at.
+beforeEach(() => {
+  setSystemTime(FRESH);
+});
 
 afterEach(() => {
   forgetLiveBoards();
@@ -102,6 +123,9 @@ describe('the board gate asks the server only when the built-in list refuses or 
       expect(prepared.warnings.map((w) => w.code)).toEqual([]);
       expect(prepared.checks).toContain(`board future-board ready on ${srv.url} (newer than the built-in list of ${BUILT_ON})`);
       expect(srv.httpRequests).toEqual([{ path: CAPABILITIES_PATH, authorization: null }]);
+      // The CLI says who is calling, not "Bun/x.y.z".
+      expect(srv.userAgents).toEqual([USER_AGENT]);
+      expect(USER_AGENT).toStartWith('velxio-cli/');
     } finally {
       srv.stop();
       rmTmp(dir);
@@ -201,17 +225,18 @@ describe('the board gate asks the server only when the built-in list refuses or 
     const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
     const dir = futureBoardProject();
     try {
-      const t0 = Date.now();
+      // performance.now(): Date is held still by setSystemTime.
+      const t0 = performance.now();
       const e = await rejected(prepareRunAsking(dir, FLAGS, { server: () => `http://127.0.0.1:${silent.port}`, timeoutMs: 300 }));
-      expect(Date.now() - t0).toBeLessThan(3000);
+      expect(performance.now() - t0).toBeLessThan(3000);
       expect(e.code).toBe('unknown_board_type');
       expect(e.message).toContain('to check (no answer within 0.3 s)');
       // Headers on time and then a body that never ends: bounded too.
       const stalled = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"version":1,')) })) });
       try {
-        const t1 = Date.now();
+        const t1 = performance.now();
         const e2 = await rejected(prepareRunAsking(dir, FLAGS, { server: () => `http://127.0.0.1:${stalled.port}`, timeoutMs: 300 }));
-        expect(Date.now() - t1).toBeLessThan(3000);
+        expect(performance.now() - t1).toBeLessThan(3000);
         expect(e2.message).toContain('to check (no answer within 0.3 s)');
       } finally {
         stalled.stop(true);
@@ -256,7 +281,7 @@ describe('the board gate asks the server only when the built-in list refuses or 
   });
 
   test('a stale snapshot: the server row replaces the "server decides" warning; a kind neither lists keeps it, with a word', async () => {
-    setSystemTime(new Date(Date.parse(snapshot.generated_at) + 31 * 86_400_000));
+    setSystemTime(STALE);
     const dir = futureBoardProject();
     const ready = liveServer({ 'future-board': {} });
     const none = liveServer({});
@@ -398,6 +423,120 @@ describe('run and lint use the gate', () => {
       expect(out.err()).toContain('error (board_not_supported_in_ci)');
       expect(out.err()).toContain('could not reach the server to check (refusing plain http:// for example.invalid; use https://)');
     } finally {
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('a stale built-in list and a server row on an ESP32 chip this build does not know (C4 with C5)', () => {
+  /** A kind no list of this build has, on an engine name no map of this build knows, with no published target. */
+  function futureEspProject(): string {
+    return tmpProject({
+      'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.bin"\n',
+      'diagram.json': JSON.stringify({ version: 1, parts: [{ id: 'e', type: 'board-velxio-future-esp' }], connections: [] }),
+      'fw.bin': buildMergedImage(0, 0x1000),
+    });
+  }
+  const FUTURE_ESP: Partial<BoardCapability> = { label: 'Future ESP', family: 'esp32', engine: 'esp32js-v2', formats: ['esp-merged'] };
+
+  test('stale: sent as the built-in list alone sends it (chip read from the image), never refused for the chip', async () => {
+    setSystemTime(STALE);
+    const dir = futureEspProject();
+    const srv = liveServer({ 'future-esp': FUTURE_ESP });
+    try {
+      const alone = prepareRun(dir, FLAGS);
+      expect(alone.request.create.firmware).toEqual([{ board_id: 'e', blob: 'fw-e', format: 'esp-merged' }]);
+      const prepared = await prepareRunAsking(dir, FLAGS, { server: () => srv.url });
+      expect(prepared.request.create.boards).toEqual([{ id: 'e', kind: 'future-esp' }]);
+      expect(prepared.request.create.firmware).toEqual(alone.request.create.firmware);
+      expect(prepared.warnings.map((w) => w.code)).toEqual(['unknown_board_type', 'unknown_board_firmware']);
+      expect(prepared.warnings[0]!.message).toEndWith(`the server decides; ${srv.url} lists it, on an ESP32 chip this CLI build cannot check firmware for`);
+      expect(srv.httpRequests.length).toBe(1);
+    } finally {
+      srv.stop();
+      rmTmp(dir);
+    }
+  });
+
+  test('fresh: still refused, as the built-in list alone refuses it, and it says the server was asked', async () => {
+    const dir = futureEspProject();
+    const srv = liveServer({ 'future-esp': FUTURE_ESP });
+    try {
+      expect(thrown(() => prepareRun(dir, FLAGS)).code).toBe('unknown_board_type');
+      const e = await rejected(prepareRunAsking(dir, FLAGS, { server: () => srv.url }));
+      expect(e.code).toBe('unknown_esp_target');
+      expect(e.message).toEndWith(`whose ESP32 chip this CLI build does not know; checked with ${srv.url}`);
+    } finally {
+      srv.stop();
+      rmTmp(dir);
+    }
+  });
+});
+
+describe('a Wokwi board type the built-in list calls unsupported, once a server row lists it (C4)', () => {
+  test('board-pi-pico-2: refused offline; sent as the kind whose server row lists the type', async () => {
+    expect(snapshot.unsupported_wokwi_types['board-pi-pico-2']).toBe('xiao-rp2350');
+    const cases: Array<[Record<string, Partial<BoardCapability>>, string]> = [
+      // An existing kind the server maps the type to: the built-in row is kept.
+      [{ 'xiao-rp2350': { wokwi_types: ['board-pi-pico-2'] } }, 'xiao-rp2350'],
+      // A new kind: the server's row is used.
+      [{ 'pi-pico-2': { label: 'Raspberry Pi Pico 2', family: 'rp2350', engine: 'rp2350js', formats: ['bin'], wokwi_types: ['board-pi-pico-2'] } }, 'pi-pico-2'],
+    ];
+    for (const [changes, kind] of cases) {
+      const dir = tmpProject({
+        'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.bin"\n',
+        'diagram.json': JSON.stringify({ version: 1, parts: [{ id: 'p', type: 'board-pi-pico-2' }], connections: [] }),
+        'fw.bin': new Uint8Array(4096).fill(0x5a),
+      });
+      const srv = liveServer(changes);
+      try {
+        const offline = await rejected(prepareRunAsking(dir, FLAGS, { server: () => srv.url, offline: true }));
+        expect(offline.code).toBe('board_not_supported_in_ci');
+        expect(offline.message).toContain('has no Velxio simulation');
+        const prepared = await prepareRunAsking(dir, FLAGS, { server: () => srv.url });
+        expect(prepared.request.create.boards).toEqual([{ id: 'p', kind }]);
+        expect(prepared.request.create.firmware).toEqual([{ board_id: 'p', blob: 'fw-p', format: 'bin' }]);
+      } finally {
+        srv.stop();
+        rmTmp(dir);
+        forgetLiveBoards();
+      }
+    }
+  });
+});
+
+describe('init writes a part type that lint and run read as the board (C4)', () => {
+  test('a kind only the server has, with a Wokwi type this build does not know: board-velxio-<kind>, and the project lints', async () => {
+    const kind = 'xiao-future';
+    const srv = liveServer({ [kind]: { label: 'XIAO Future', family: 'esp32', engine: 'esp32c3js', formats: ['esp-merged'], wokwi_types: ['board-xiao-future'] } });
+    const dir = tmpProject({});
+    try {
+      const init = capture();
+      expect(await initCommand(dir, { board: kind, server: srv.url }, init, {})).toBe(0);
+      const diagram = JSON.parse(fs.readFileSync(path.join(dir, 'diagram.json'), 'utf8')) as { parts: Array<{ type: string; id: string }> };
+      expect(diagram.parts).toMatchObject([{ type: `board-velxio-${kind}`, id: kind }]);
+      fs.mkdirSync(path.join(dir, 'build'));
+      fs.writeFileSync(path.join(dir, 'build', 'firmware.merged.bin'), buildMergedImage(5, 0x0));
+      const lint = capture();
+      expect(await lintCommand(dir, { server: srv.url }, lint, {})).toBe(0);
+      expect(lint.err()).toBe('');
+      expect(lint.out()).toContain(`ok   board ${kind} ready on ${srv.url}`);
+      expect(lint.out()).toContain('-> esp-merged');
+    } finally {
+      srv.stop();
+      rmTmp(dir);
+    }
+  });
+
+  test('a kind the built-in list knows by its Wokwi type keeps that type when the server says ready', async () => {
+    const srv = liveServer({ 'esp32-p4-preview': { status: 'ready', supported_in: null } });
+    const dir = tmpProject({});
+    try {
+      expect(await initCommand(dir, { board: 'esp32-p4-preview', server: srv.url }, capture(), {})).toBe(0);
+      const diagram = JSON.parse(fs.readFileSync(path.join(dir, 'diagram.json'), 'utf8')) as { parts: Array<{ type: string }> };
+      expect(diagram.parts[0]?.type).toBe('board-esp32-p4-preview');
+    } finally {
+      srv.stop();
       rmTmp(dir);
     }
   });

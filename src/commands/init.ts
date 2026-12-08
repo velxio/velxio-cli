@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CliError, EXIT } from '../errors.ts';
-import { boardByKind, isReady, notRunnableHints, readyBoards, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
+import { boardByKind, isReady, notRunnableHints, readyBoards, SNAPSHOT_TABLE, VELXIO_BOARD_TYPE_PREFIX, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 import { overlayLive, unreachableNote } from '../capabilities/live.ts';
 import { resolveServer } from '../credentials.ts';
 import type { Output } from '../ui/types.ts';
@@ -43,6 +43,24 @@ function runnableBoard(kind: string, table: BoardTable): BoardCapability {
 }
 
 /**
+ * The part type `init` writes for the board. A row only the server has may
+ * name a Wokwi type this build does not know as a board: lint and run would
+ * read that part as an ordinary one and refuse with "no board part found",
+ * without asking the server. Such a row gets the `board-velxio-<kind>`
+ * spelling instead, which every server resolves and this build reads as a
+ * board (and so asks about).
+ */
+function partTypeFor(kind: string, board: BoardCapability, fromServer: boolean): string {
+  const velxio = `${VELXIO_BOARD_TYPE_PREFIX}${kind}`;
+  if (!fromServer) return board.wokwi_types[0] ?? velxio;
+  const known = board.wokwi_types.find((t) => {
+    const res = SNAPSHOT_TABLE.resolveWokwiType(t);
+    return res.kind === 'board' && res.boardKind === kind;
+  });
+  return known ?? velxio;
+}
+
+/**
  * Write a minimal velxio.toml + diagram.json with one board. A kind the
  * built-in list does not run is looked up in the server's public board table
  * first (C4), so a board that became ready after this build can be started.
@@ -52,12 +70,15 @@ export async function initCommand(dirArg: string, opts: InitOptions, out: Output
   try {
     const kind = opts.board ?? 'arduino-uno';
     let board = boardByKind(kind);
+    let fromServer = false;
     if (!board || !isReady(board)) {
       const live = await askServer({ server: () => resolveServer(opts.server, env) });
       if (live.ok) {
-        const table = overlayLive(live.rows).table;
+        const overlay = overlayLive(live.rows);
+        const table = overlay.table;
         try {
           board = runnableBoard(kind, table);
+          fromServer = overlay.fromServer.has(kind);
         } catch (err) {
           if (!(err instanceof CliError)) throw err;
           throw withNote(err, table.boardByKind(kind) ? `checked with ${live.server}` : `${live.server} does not list it either`);
@@ -77,8 +98,8 @@ export async function initCommand(dirArg: string, opts: InitOptions, out: Output
     for (const p of [tomlPath, diagramPath]) {
       if (fs.existsSync(p) && !opts.force) throw new CliError(`${path.relative(process.cwd(), p) || p} already exists (use --force to overwrite)`, { exitCode: EXIT.CONFIG });
     }
-    const type = board.wokwi_types[0] ?? `board-velxio-${kind}`;
-    const id = PART_ID[kind] ?? (type.startsWith('board-velxio-') ? kind : kind.split('-')[0]!);
+    const type = partTypeFor(kind, board, fromServer);
+    const id = PART_ID[kind] ?? (type.startsWith(VELXIO_BOARD_TYPE_PREFIX) ? kind : kind.split('-')[0]!);
     const diagram = {
       version: 1,
       author: '',

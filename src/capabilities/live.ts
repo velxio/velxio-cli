@@ -1,4 +1,4 @@
-import { VERSION } from '../version.ts';
+import { USER_AGENT, VERSION } from '../version.ts';
 import { acceptsLocally, boardTable, snapshot, SNAPSHOT_TABLE, type BoardCapability, type BoardTable, type WokwiBoardResolution } from './index.ts';
 
 /**
@@ -34,7 +34,7 @@ async function askServer(server: string, timeoutMs: number): Promise<LiveBoards>
   const fail = (reason: string): LiveBoards => ({ ok: false, server, reason });
   try {
     const res = await fetch(`${server}${CAPABILITIES_PATH}`, {
-      headers: { Accept: 'application/json', 'X-Velxio-Cli-Version': VERSION },
+      headers: { Accept: 'application/json', 'User-Agent': USER_AGENT, 'X-Velxio-Cli-Version': VERSION },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return fail(`it answered ${res.status}`);

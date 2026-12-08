@@ -66,6 +66,14 @@ export async function prepareRunAsking(dirArg: string, flags: RunFlags, gate: Bo
   try {
     prepared = prepareRun(dirArg, flags, overlay.table);
   } catch (err) {
+    // The built-in list is old and let the board through, its firmware
+    // unconverted (the chip read from the image); the server's row names an
+    // ESP32 chip this build cannot check. Refusing would block what worked
+    // without asking: keep the first answer, the server decides.
+    if (first && err instanceof CliError && err.code === 'unknown_esp_target') {
+      const note = `${live.server} lists it, on an ESP32 chip this CLI build cannot check firmware for`;
+      return { ...first, warnings: first.warnings.map((w) => (BOARD_WARNINGS.has(w.code) ? { ...w, message: `${w.message}; ${note}` } : w)) };
+    }
     if (err instanceof CliError && err.code === 'unknown_board_type') throw withNote(err, `${live.server} does not list it either`);
     if (err instanceof CliError && BOARD_REFUSALS.has(err.code)) throw withNote(err, `checked with ${live.server}`);
     throw err;
