@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CliError, EXIT } from '../errors.ts';
-import { boardByKind, isReady, notRunnableHints, readyBoards } from '../capabilities/index.ts';
+import { boardByKind, isReady, notRunnableHints, readyBoards, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
+import { overlayLive, unreachableNote } from '../capabilities/live.ts';
+import { resolveServer } from '../credentials.ts';
 import type { Output } from '../ui/types.ts';
 import { makeRenderer, reportError, type CommonOptions } from './common.ts';
+import { askServer, withNote } from './boardGate.ts';
 
 export interface InitOptions extends CommonOptions {
   board?: string;
@@ -27,17 +30,45 @@ const FIRMWARE_HINT: Record<string, string> = {
   esp32: 'build/firmware.merged.bin',
 };
 
-/** Write a minimal velxio.toml + diagram.json with one board. */
-export function initCommand(dirArg: string, opts: InitOptions, out: Output): number {
+/** The row `init` writes a project for, or the refusal `table` gives. */
+function runnableBoard(kind: string, table: BoardTable): BoardCapability {
+  const board = table.boardByKind(kind);
+  if (!board) {
+    throw new CliError(`unknown board kind "${kind}"`, { exitCode: EXIT.CONFIG, hints: [`kinds CI runs today: ${readyBoards(table).map((b) => b.kind).join(', ')}`] });
+  }
+  if (!isReady(board)) {
+    throw new CliError(`board kind "${kind}" is not available in Velxio CI yet`, { exitCode: EXIT.CONFIG, code: 'board_not_supported_in_ci', hints: notRunnableHints(board, '', table) });
+  }
+  return board;
+}
+
+/**
+ * Write a minimal velxio.toml + diagram.json with one board. A kind the
+ * built-in list does not run is looked up in the server's public board table
+ * first (C4), so a board that became ready after this build can be started.
+ */
+export async function initCommand(dirArg: string, opts: InitOptions, out: Output, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const r = makeRenderer(opts, out);
   try {
     const kind = opts.board ?? 'arduino-uno';
-    const board = boardByKind(kind);
-    if (!board) {
-      throw new CliError(`unknown board kind "${kind}"`, { exitCode: EXIT.CONFIG, hints: [`kinds CI runs today: ${readyBoards().map((b) => b.kind).join(', ')}`] });
-    }
-    if (!isReady(board)) {
-      throw new CliError(`board kind "${kind}" is not available in Velxio CI yet`, { exitCode: EXIT.CONFIG, code: 'board_not_supported_in_ci', hints: notRunnableHints(board) });
+    let board = boardByKind(kind);
+    if (!board || !isReady(board)) {
+      const live = await askServer({ server: () => resolveServer(opts.server, env) });
+      if (live.ok) {
+        const table = overlayLive(live.rows).table;
+        try {
+          board = runnableBoard(kind, table);
+        } catch (err) {
+          if (!(err instanceof CliError)) throw err;
+          throw withNote(err, table.boardByKind(kind) ? `checked with ${live.server}` : `${live.server} does not list it either`);
+        }
+      } else {
+        try {
+          board = runnableBoard(kind, SNAPSHOT_TABLE);
+        } catch (err) {
+          throw err instanceof CliError ? withNote(err, unreachableNote(live)) : err;
+        }
+      }
     }
     const dir = path.resolve(dirArg);
     fs.mkdirSync(dir, { recursive: true });

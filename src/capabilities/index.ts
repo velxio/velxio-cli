@@ -93,21 +93,10 @@ const ENGINE_TARGET: Record<string, EspTarget> = {
 /** Wokwi's own prefix for a Velxio board the OSS exporter wrote. */
 export const VELXIO_BOARD_TYPE_PREFIX = 'board-velxio-';
 
-const BY_KIND = new Map(snapshot.boards.map((b) => [b.kind, b]));
-const BY_WOKWI_TYPE = new Map<string, BoardCapability>();
-for (const b of snapshot.boards) for (const t of b.wokwi_types) BY_WOKWI_TYPE.set(t, b);
 const PART_IDS = new Set(snapshot.parts);
-
-export function boardByKind(kind: string): BoardCapability | undefined {
-  return BY_KIND.get(kind);
-}
 
 export function isReady(board: BoardCapability): boolean {
   return board.status === 'ready';
-}
-
-export function readyBoards(): BoardCapability[] {
-  return snapshot.boards.filter(isReady);
 }
 
 /**
@@ -120,27 +109,68 @@ export function espTargetOf(board: BoardCapability): EspTarget | undefined {
   return ENGINE_TARGET[board.engine];
 }
 
+/** What this build can take for a board without asking anyone: ready, and an ESP32 chip it knows. */
+export function acceptsLocally(board: BoardCapability): boolean {
+  return isReady(board) && (board.family !== 'esp32' || espTargetOf(board) !== undefined);
+}
+
 export type WokwiBoardResolution =
   | { kind: 'board'; boardKind: string; capability: BoardCapability | undefined }
   | { kind: 'unsupported'; type: string; suggest: string }
   | { kind: 'part' };
 
 /**
- * What a Wokwi part type is to us: a board we know (possibly only through
- * the `board-velxio-` rule, in which case `capability` is undefined and the
- * server decides), a board we know we cannot run, or an ordinary part.
+ * The board rows a check reads. `SNAPSHOT_TABLE` is the built-in list;
+ * capabilities/live.ts lays the server's rows over it for the kinds the
+ * built-in list cannot take. Lookups are synchronous so prepareRun stays so.
  */
+export interface BoardTable {
+  boardByKind(kind: string): BoardCapability | undefined;
+  /**
+   * What a Wokwi part type is to us: a board we know (possibly only through
+   * the `board-velxio-` rule, in which case `capability` is undefined and the
+   * server decides), a board we know we cannot run, or an ordinary part.
+   */
+  resolveWokwiType(type: string): WokwiBoardResolution;
+  /** Unknown kinds are a warning, not an error, once this is true. */
+  isStale(now?: number): boolean;
+  boards(): BoardCapability[];
+}
+
+export function boardTable(boards: BoardCapability[], unsupported: Record<string, string>, isStale: (now?: number) => boolean): BoardTable {
+  const byKind = new Map(boards.map((b) => [b.kind, b]));
+  const byWokwiType = new Map<string, BoardCapability>();
+  for (const b of boards) for (const t of b.wokwi_types) byWokwiType.set(t, b);
+  return {
+    boardByKind: (kind) => byKind.get(kind),
+    resolveWokwiType(type) {
+      const cap = byWokwiType.get(type);
+      if (cap) return { kind: 'board', boardKind: cap.kind, capability: cap };
+      if (Object.hasOwn(unsupported, type)) return { kind: 'unsupported', type, suggest: unsupported[type] ?? '' };
+      if (type.startsWith(VELXIO_BOARD_TYPE_PREFIX)) {
+        const boardKind = type.slice(VELXIO_BOARD_TYPE_PREFIX.length);
+        return { kind: 'board', boardKind, capability: byKind.get(boardKind) };
+      }
+      return { kind: 'part' };
+    },
+    isStale,
+    boards: () => boards,
+  };
+}
+
+export const SNAPSHOT_TABLE: BoardTable = boardTable(snapshot.boards, snapshot.unsupported_wokwi_types, (now) => isSnapshotStale(now));
+
+export function boardByKind(kind: string): BoardCapability | undefined {
+  return SNAPSHOT_TABLE.boardByKind(kind);
+}
+
+export function readyBoards(table: BoardTable = SNAPSHOT_TABLE): BoardCapability[] {
+  return table.boards().filter(isReady);
+}
+
+/** `SNAPSHOT_TABLE.resolveWokwiType`: see BoardTable. */
 export function resolveWokwiType(type: string): WokwiBoardResolution {
-  const cap = BY_WOKWI_TYPE.get(type);
-  if (cap) return { kind: 'board', boardKind: cap.kind, capability: cap };
-  if (Object.hasOwn(snapshot.unsupported_wokwi_types, type)) {
-    return { kind: 'unsupported', type, suggest: snapshot.unsupported_wokwi_types[type] ?? '' };
-  }
-  if (type.startsWith(VELXIO_BOARD_TYPE_PREFIX)) {
-    const boardKind = type.slice(VELXIO_BOARD_TYPE_PREFIX.length);
-    return { kind: 'board', boardKind, capability: BY_KIND.get(boardKind) };
-  }
-  return { kind: 'part' };
+  return SNAPSHOT_TABLE.resolveWokwiType(type);
 }
 
 /**
@@ -161,11 +191,11 @@ export function waitingFor(board: BoardCapability): string {
  * something to switch to when it is ready; a planned one is named with its
  * phase, and a kind this snapshot does not list is not suggested at all.
  */
-export function notRunnableHints(board: BoardCapability | null, suggest = ''): string[] {
+export function notRunnableHints(board: BoardCapability | null, suggest = '', table: BoardTable = SNAPSHOT_TABLE): string[] {
   const hints: string[] = [];
   if (board) hints.push(`${board.kind} (${board.label}): ${waitingFor(board)}`);
   if (suggest) {
-    const s = BY_KIND.get(suggest);
+    const s = table.boardByKind(suggest);
     if (s && isReady(s)) hints.push(`the closest Velxio board that runs today is ${s.kind}: use ${s.wokwi_types[0] ?? VELXIO_BOARD_TYPE_PREFIX + s.kind}`);
     else if (s) hints.push(`the closest Velxio board, ${s.kind}: ${waitingFor(s)}`);
   }

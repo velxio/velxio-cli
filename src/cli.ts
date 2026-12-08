@@ -97,16 +97,18 @@ common(circuitFlags(run))
     await exitWith(code);
   });
 
-const lint = program.command('lint [dir]').description('validate config, circuit, scenario and firmware locally (no network, no token)');
-common(circuitFlags(lint)).action(async (dir: string | undefined, opts) => {
-  await exitWith(lintCommand(dir ?? '.', opts, realOutput));
-});
+const lint = program.command('lint [dir]').description('validate config, circuit, scenario and firmware locally (no token; asks the server only about a board the built-in list refuses)');
+common(circuitFlags(lint))
+  .option('--offline', 'never ask the server; the built-in board list decides')
+  .action(async (dir: string | undefined, opts) => {
+    await exitWith(await lintCommand(dir ?? '.', opts, realOutput));
+  });
 
 common(program.command('init [dir]').description('write velxio.toml and a diagram.json with one board'))
   .option('--board <kind>', 'board kind (default arduino-uno)')
   .option('--force', 'overwrite existing files')
   .action(async (dir: string | undefined, opts) => {
-    await exitWith(initCommand(dir ?? '.', opts, realOutput));
+    await exitWith(await initCommand(dir ?? '.', opts, realOutput));
   });
 
 common(program.command('login').description('sign in through the browser and store the token in $XDG_CONFIG_HOME/velxio/credentials (env and --token win)'))

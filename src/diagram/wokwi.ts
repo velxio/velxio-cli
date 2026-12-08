@@ -1,5 +1,5 @@
 import { configError, type Warning } from '../errors.ts';
-import { isKnownPartType, isReady, isSnapshotStale, LIMITS, notRunnableHints, waitingFor, resolveWokwiType, type BoardCapability } from '../capabilities/index.ts';
+import { isKnownPartType, isReady, LIMITS, notRunnableHints, waitingFor, SNAPSHOT_TABLE, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 
 /**
  * Wokwi's diagram.json, read as-is. The shape follows
@@ -93,15 +93,15 @@ export function parseDiagram(text: string, file = 'diagram.json'): WokwiDiagram 
  * Unknown-to-this-build boards are an error while the snapshot is fresh and
  * a "the server decides" warning once it is older than 30 days.
  */
-export function analyseDiagram(diagram: WokwiDiagram, file = 'diagram.json'): DiagramAnalysis {
+export function analyseDiagram(diagram: WokwiDiagram, file = 'diagram.json', table: BoardTable = SNAPSHOT_TABLE): DiagramAnalysis {
   const boards: DiagramBoard[] = [];
   const partIds: string[] = [];
   const warnings: Warning[] = [];
   const unknownTypes: string[] = [];
-  const stale = isSnapshotStale();
+  const stale = table.isStale();
   for (const p of diagram.parts) {
     partIds.push(p.id);
-    const res = resolveWokwiType(p.type);
+    const res = table.resolveWokwiType(p.type);
     if (res.kind === 'board') {
       if (!res.capability) {
         const msg = `${file}: board "${p.id}" (${p.type}) is not in this CLI's board list`;
@@ -119,7 +119,7 @@ export function analyseDiagram(diagram: WokwiDiagram, file = 'diagram.json'): Di
         warnings.push({ code, message: `${file}: board "${p.id}" (${res.boardKind}): ${describeBoardWarning(code)}` });
       }
     } else if (res.kind === 'unsupported') {
-      throw configError(`${file}: board "${p.id}" of type ${p.type} has no Velxio simulation`, notRunnableHints(null, res.suggest), 'board_not_supported_in_ci');
+      throw configError(`${file}: board "${p.id}" of type ${p.type} has no Velxio simulation`, notRunnableHints(null, res.suggest, table), 'board_not_supported_in_ci');
     } else if (!isKnownPartType(p.type)) {
       unknownTypes.push(p.type);
       warnings.push({ code: 'part_unknown', message: `${file}: part "${p.id}" of type ${p.type} is unknown to this CLI; the server decides`, detail: { ids: [p.id] } });
