@@ -4,7 +4,14 @@ import type { WireFormat } from '../protocol/messages.ts';
 /** Firmware family: decides the conversion and the wire format. */
 export type Family = 'avr' | 'rp2040' | 'rp2350' | 'xiao-arm' | 'esp32' | 'stm32';
 
-export type EspTarget = 'esp32' | 'esp32s2' | 'esp32c3' | 'esp32s3' | 'esp32c6' | 'esp32h2' | 'esp32p4' | 'esp32c5';
+/** Every ESP32 chip this build can check an image for (firmware/esp32.ts has the ids and offsets). */
+export const ESP_TARGETS = ['esp32', 'esp32s2', 'esp32c3', 'esp32s3', 'esp32c6', 'esp32h2', 'esp32p4', 'esp32c5'] as const;
+
+export type EspTarget = (typeof ESP_TARGETS)[number];
+
+export function isEspTarget(t: unknown): t is EspTarget {
+  return typeof t === 'string' && (ESP_TARGETS as readonly string[]).includes(t);
+}
 
 /** One row of GET /api/pro/ci/capabilities `boards[]`, as the server writes it. */
 export interface BoardCapability {
@@ -19,8 +26,11 @@ export interface BoardCapability {
   clock: 'sim' | 'none';
   supported_in: string | null;
   warnings: string[];
-  /** ESP32 chip target; derived from the engine when the server omits it. */
-  target?: EspTarget;
+  /**
+   * ESP32 chip target. The server may publish it per row (any string: a chip
+   * newer than this build is possible); without it the engine decides.
+   */
+  target?: string | null;
 }
 
 /**
@@ -77,6 +87,7 @@ const ENGINE_TARGET: Record<string, EspTarget> = {
   esp32c3js: 'esp32c3',
   esp32c6js: 'esp32c6',
   esp32p4js: 'esp32p4',
+  esp32c5js: 'esp32c5',
 };
 
 /** Wokwi's own prefix for a Velxio board the OSS exporter wrote. */
@@ -99,8 +110,14 @@ export function readyBoards(): BoardCapability[] {
   return snapshot.boards.filter(isReady);
 }
 
+/**
+ * The chip a board's firmware must be built for: the row's own `target` when
+ * the server publishes one, else the engine's. A published target this build
+ * does not know gives undefined, never a guess from the engine.
+ */
 export function espTargetOf(board: BoardCapability): EspTarget | undefined {
-  return board.target ?? ENGINE_TARGET[board.engine];
+  if (board.target !== undefined && board.target !== null) return isEspTarget(board.target) ? board.target : undefined;
+  return ENGINE_TARGET[board.engine];
 }
 
 export type WokwiBoardResolution =
