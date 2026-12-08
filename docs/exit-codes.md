@@ -11,6 +11,7 @@ Stable; scripts may rely on them.
 | `4` | quota: CI minutes exhausted this month (the message carries `resets_at`), or the plan's concurrency limit |
 | `5` | server or runner: rate limited, CI disabled, no runner within 120 s, runner lost, engine stalled, wall-clock cap, renderer crash, network drop. Billed only for the simulated time that elapsed |
 | `--timeout-exit-code` (default `42`) | the simulated-time budget was reached. Use `--timeout-exit-code 0` for "run N seconds and collect serial" |
+| `43` | limit: the run reached the server's wall-clock limit before it ended (`LIMIT (wall_limit)`). `--timeout-exit-code` does not change it. Servers that do not send the `limit` ending yet report the same case as a server error, exit `5` |
 | `130` | Ctrl-C: the CLI sends `run.cancel`, waits up to 5 s for the final report, exits. During `login` it stops polling and stores nothing; the pending code is simply left to expire. Without a report in time it prints the run id and URL; the server finalises the run |
 
 ## Server reject codes
@@ -28,6 +29,7 @@ Exit 5: `rate_limited`, `ci_disabled`, `server_error`.
 ## Run results
 
 The final line names the status and reason, for example `FAIL (fail_text)`,
-`TIMEOUT`, `ERROR (engine_stalled)`, `LOST (heartbeat)`, `CANCELLED (user)`.
+`TIMEOUT`, `LIMIT (wall_limit)`, `ERROR (engine_stalled)`, `LOST (heartbeat)`,
+`CANCELLED (user)`.
 With `--json` the last object is `{"t": "end", "status": ..., "reason":
 ..., "exit_code": ...}`.

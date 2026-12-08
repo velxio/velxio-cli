@@ -33,6 +33,16 @@ describe('exit codes', () => {
     expect(exitCodeForEnd({ status: 'cancelled', reason: 'client_disconnected', exit_code: 5 }, { ...o, cancelledByUser: true })).toBe(130);
   });
 
+  test('run.end limit (the wall-clock ceiling) is 43, with or without the frame integer, whatever --timeout-exit-code says', () => {
+    const o = { timeoutExitCode: 42, cancelledByUser: false };
+    const noInteger = { status: 'limit', reason: 'wall_limit' } as unknown as Parameters<typeof exitCodeForEnd>[0];
+    expect(exitCodeForEnd(noInteger, o)).toBe(43);
+    expect(exitCodeForEnd({ ...noInteger, exit_code: null } as unknown as Parameters<typeof exitCodeForEnd>[0], o)).toBe(43);
+    expect(exitCodeForEnd({ status: 'limit', reason: 'wall_limit', exit_code: 43 }, o)).toBe(43);
+    expect(exitCodeForEnd(noInteger, { ...o, timeoutExitCode: 0 })).toBe(43);
+    expect(EXIT.LIMIT).toBe(43);
+  });
+
   test('token resolution: flag > VELXIO_CLI_TOKEN > VELXIO_CI_TOKEN; malformed and missing are exit 3', () => {
     const good = 'vlxci_' + 'a'.repeat(40);
     const other = 'vlxci_' + 'b'.repeat(40);

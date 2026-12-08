@@ -165,7 +165,8 @@ per-board cap as the input.
 
 `0` pass · `1` fail · `2` config/lint error or rejected before billing ·
 `3` auth · `4` quota or concurrency · `5` server/runner · `42`
-(`--timeout-exit-code`) budget reached · `130` Ctrl-C. Details in
+(`--timeout-exit-code`) budget reached · `43` wall-clock limit reached ·
+`130` Ctrl-C. Details in
 [docs/exit-codes.md](docs/exit-codes.md).
 
 ## Wokwi CI migration

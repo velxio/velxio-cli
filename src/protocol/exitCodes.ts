@@ -73,7 +73,9 @@ export function describeClose(code: number, reason: string): string {
 /**
  * The exit code a finished run gets. The server sends 42 for a timeout and
  * the CLI substitutes its own --timeout-exit-code; a cancel the user asked
- * for is 130 whatever the row says.
+ * for is 130 whatever the row says. `limit` (the run reached the server's
+ * wall-clock ceiling, reason `wall_limit`) is 43 even when the frame carries
+ * no integer, and --timeout-exit-code never touches it.
  */
 export function exitCodeForEnd(end: Pick<RunEnd, 'status' | 'reason' | 'exit_code'>, opts: { timeoutExitCode: number; cancelledByUser: boolean }): number {
   if (end.status === 'timeout') return opts.timeoutExitCode;
@@ -83,6 +85,8 @@ export function exitCodeForEnd(end: Pick<RunEnd, 'status' | 'reason' | 'exit_cod
       return EXIT.PASS;
     case 'failed':
       return EXIT.FAIL;
+    case 'limit':
+      return EXIT.LIMIT;
     case 'cancelled':
       return end.reason === 'user' ? EXIT.INTERRUPT : EXIT.SERVER;
     case 'error':

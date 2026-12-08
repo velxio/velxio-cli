@@ -178,6 +178,32 @@ describe('protocol walk against a fake server', () => {
     }
   });
 
+  test('limit with no exit_code: the head reads LIMIT (wall_limit) and the process exits 43, in tty and --json', async () => {
+    const srv = fakeServer((ws, msg, _state, send) => {
+      if (msg.t === 'hello') send(WELCOME);
+      else if (msg.t === 'run.create') send({ t: 'run.accepted', run_id: 'r_l1', budget_ms: 60_000, reserved_ms: 60_000, queue_position: 0, run_url: '/account/ci#r_l1' });
+      else if (msg.t === 'blobs.done') {
+        // No exit_code on purpose: the CLI knows the status.
+        send({ t: 'run.end', status: 'limit', reason: 'wall_limit', reason_detail: 'the run reached the 300 s wall-clock limit of the plan', sim_ms: 4200, wall_ms: 300_000, billed_ms: 4000, minutes_used_month_ms: 1, minutes_cap_ms: 2, run_url: '/account/ci#r_l1' });
+        ws.close(1000);
+      }
+    });
+    try {
+      const opts = { server: srv.url, token: TOKEN, cliVersion: '0.1.0', timeoutExitCode: 0, interactive: false, serialLogFile: null, outputDir: os.tmpdir() };
+      const out = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...opts, renderer: new TtyRenderer(out) }).done).toBe(43);
+      const last = out.stderrText().trim().split('\n').pop()!;
+      expect(last).toStartWith('LIMIT (wall_limit) the run reached the 300 s wall-clock limit of the plan · in 4.20 s simulated (300.0 s wall)');
+      expect(last).toEndWith(`${srv.url}/account/ci#r_l1 · exit 43`);
+      const json = capture();
+      expect(await startSession({ ...request(), blobs: [] }, { ...opts, renderer: new JsonRenderer(json) }).done).toBe(43);
+      const end = json.stdoutText().trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).pop()!;
+      expect(end).toMatchObject({ t: 'end', status: 'limit', reason: 'wall_limit', exit_code: 43 });
+    } finally {
+      srv.stop();
+    }
+  });
+
   test('a socket accepted and then closed 4401 is exit 3; a dead port is exit 5', async () => {
     const srv = fakeServer(() => {}, { closeOnOpen: [4401, 'token revoked'] });
     const out = capture();

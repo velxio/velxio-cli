@@ -75,6 +75,7 @@ export class TtyRenderer implements Renderer {
       e.status === 'passed' ? 'PASS' :
       e.status === 'failed' ? `FAIL (${e.reason})` :
       e.status === 'timeout' ? 'TIMEOUT' :
+      e.status === 'limit' ? `LIMIT (${e.reason})` :
       e.status === 'cancelled' ? `CANCELLED (${e.reason})` :
       e.status === 'lost' ? `LOST (${e.reason})` :
       `ERROR (${e.reason})`;
