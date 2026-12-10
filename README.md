@@ -14,7 +14,7 @@ parsers.
 
 ```sh
 curl -fsSL https://velxio.dev/ci/install.sh | sh        # Linux, macOS
-irm https://velxio.dev/ci/install.ps1 | iex             # Windows (PowerShell)
+irm https://velxio.dev/ci/install.ps1 | iex             # Windows (PowerShell); see Install below
 
 velxio-cli login                     # opens a browser; you approve, it stores the token
 velxio-cli init --board arduino-uno  # writes velxio.toml + diagram.json
@@ -46,6 +46,108 @@ PASS in 0.41 s simulated (1.2 s wall) · billed 1 s · https://velxio.dev/accoun
 
 Serial bytes go to stdout untouched; status lines go to stderr. `--json`
 prints one object per line instead; `-q` keeps only serial, errors and the final verdict line.
+
+## Install
+
+The installers download the release binary for your system, check it against
+the release's `SHA256SUMS` and put `velxio-cli` where your terminal finds it.
+They never call the GitHub API, so a whole classroom behind one router can
+install at the same time. Run the same line again to upgrade.
+
+**Windows** (Windows PowerShell 5.1 or PowerShell 7; no administrator rights):
+
+```powershell
+irm https://velxio.dev/ci/install.ps1 | iex
+velxio-cli version
+```
+
+```
+downloading velxio-cli_v0.2.4_Windows_64bit.zip
+installed velxio-cli 0.2.4 to C:\Users\you\.velxio\bin\velxio-cli.exe
+added C:\Users\you\.velxio\bin to your PATH (this window and every new one)
+next: velxio-cli login
+```
+
+The command works in the same window. A PowerShell window that was already
+open has to be reopened to see it. The terminal inside VS Code takes its
+`PATH` from VS Code itself: close VS Code completely and start it again (a
+new terminal tab is not enough). The installer leaves your session as it found it, and an error never
+closes the window. Windows on ARM gets the x64 build, which needs the x64
+emulation of Windows 11 (we have not tested it there; the installer says so
+if the binary does not start).
+
+**Linux and macOS:**
+
+```sh
+curl -fsSL https://velxio.dev/ci/install.sh | sh
+velxio-cli version
+```
+
+```
+downloading velxio-cli_v0.2.4_Linux_64bit
+installed velxio-cli 0.2.4 to /home/you/.velxio/bin/velxio-cli
+linked from /home/you/.local/bin/velxio-cli, which is on your PATH
+next: velxio-cli login
+```
+
+The binary always lands in `~/.velxio/bin`, so a pipeline can call
+`~/.velxio/bin/velxio-cli` without touching `PATH`. When that directory is
+not on your `PATH`, the installer links the binary from the first of
+`~/.local/bin`, `~/bin` and `/usr/local/bin` that is on `PATH` and writable,
+and the command works at once (a `velxio-cli` of your own that is already
+there is left alone and named). When none is (a new macOS account, for one),
+it prints the one line to run:
+
+```
+downloading velxio-cli_v0.2.4_macOS_ARM64
+installed velxio-cli 0.2.4 to /Users/you/.velxio/bin/velxio-cli
+
+/Users/you/.velxio/bin is not on your PATH. Run this line, and add it to your shell profile
+(or run the installer again with --modify-path, which adds it for you):
+  export PATH="/Users/you/.velxio/bin:$PATH"
+next: velxio-cli login
+```
+
+To have every new terminal find it without editing a file yourself:
+
+```sh
+curl -fsSL https://velxio.dev/ci/install.sh | sh -s -- --modify-path
+```
+
+That writes the line once to the profile of your shell: `~/.zshrc`; for
+bash `~/.bashrc` plus the file a login bash reads (`~/.bash_profile` or
+`~/.bash_login` if you have one, otherwise `~/.profile` on macOS; a
+`~/.bash_profile` is never created, because it would hide your `~/.profile`);
+fish's `config.fish`; otherwise `~/.profile`. For csh and tcsh it prints the
+`setenv` line and writes nothing. A profile that cannot be written is said
+so, with the line to add by hand. Without `--modify-path` the installer never writes to a shell
+profile.
+
+| Variable | Effect |
+|---|---|
+| `VELXIO_CLI_VERSION` | install this version (`v0.2.4`) instead of the latest |
+| `VELXIO_CLI_BIN_DIR` | install into this directory (`install.sh` then makes no link elsewhere) |
+| `VELXIO_CLI_MODIFY_PATH=1` | `install.sh`: the same as `--modify-path` (`1`, `true` or `yes`) |
+| `VELXIO_CLI_NO_MODIFY_PATH=1` | `install.ps1`: leave the user `PATH` and the session's alone (`1`, `true` or `yes`; any other value, `0` included, does nothing) |
+
+The installers start the binary once before they finish. On a system that
+cannot run it (Alpine and other musl Linux: the Linux build needs glibc) the
+install fails and says so, and an earlier install stays as it was.
+
+**"Windows protected your PC" and "cannot be opened because the developer
+cannot be verified".** The binaries are not code-signed yet. Installed with
+the lines above they start without a prompt, because neither installer marks
+the file as downloaded from the internet. The warnings appear when you
+download a zip from the
+[releases page](https://github.com/velxio/velxio-cli/releases) with a
+browser. Check the file against the release's `SHA256SUMS` first, then:
+
+- Windows (SmartScreen): choose **More info**, then **Run anyway**; or
+  unblock the file once with
+  `Unblock-File .\velxio-cli.exe`.
+- macOS (Gatekeeper): remove the download mark with
+  `xattr -d com.apple.quarantine ./velxio-cli`; or try to open it once, then
+  go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 ## Commands
 

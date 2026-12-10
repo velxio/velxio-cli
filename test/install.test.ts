@@ -16,6 +16,13 @@ import path from 'node:path';
  * requests. install.ps1 cannot run on this host (no pwsh); its two patterns
  * are checked here, and the Windows leg of the release smoke runs the script
  * itself, the refusal included (scripts/smoke-compiled.ts, checkInstaller).
+ *
+ * Where the binary lands, PATH, the shell profile and what install.ps1
+ * leaves in a PowerShell session are tested by running the installers as a
+ * person does: scripts/test-install.sh and scripts/test-install.ps1, on
+ * Linux, macOS and Windows runners (the installers job of ci.yml). What can
+ * be read off the text is also checked here, so `bun test` on any system
+ * catches it.
  */
 
 const ROOT = path.join(import.meta.dir, '..');
@@ -135,5 +142,69 @@ describe('install.ps1', () => {
     const re = dotnetPattern(/\$Version -cnotmatch '([^']+)'/);
     expect(re.test('v0.2.3')).toBe(true);
     for (const v of ['v0.2.2/../../x', 'v', 'vlatest', 'v0.2.3\nv1', 'v0.2.3-rc1']) expect({ v, accepted: re.test(v) }).toEqual({ v, accepted: false });
+  });
+});
+
+describe('C22: what both installers must never do', () => {
+  const sh = fs.readFileSync(path.join(ROOT, 'install.sh'), 'utf8');
+  const ps1 = fs.readFileSync(path.join(ROOT, 'install.ps1'), 'utf8');
+  /** The script without its comment lines. */
+  const code = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n');
+
+  test('neither asks the GitHub API: the latest version comes from the releases redirect', () => {
+    // 60 anonymous calls an hour per address: one classroom behind one router uses that up.
+    expect(sh).not.toContain('api.github.com');
+    expect(ps1).not.toContain('api.github.com');
+    expect(code(sh)).toContain('https://github.com/$REPO/releases/latest');
+    expect(code(ps1)).toContain('https://github.com/$Repo/releases/latest');
+  });
+
+  test('install.ps1 is one & { } block with no exit: it runs inside the session of the person who typed irm | iex', () => {
+    const body = code(ps1).trim();
+    expect(body.startsWith('& {')).toBe(true);
+    expect(body.endsWith('}')).toBe(true);
+    // Preferences are set inside the block, so they end with it.
+    expect(body.indexOf("$ErrorActionPreference = 'Stop'")).toBeGreaterThan(body.indexOf('& {'));
+    // exit would close the window.
+    expect(/\bexit\b/i.test(body)).toBe(false);
+    // Pure ASCII: Windows PowerShell reads a file without a BOM in the ANSI code page.
+    expect(/[^\x00-\x7f]/.test(ps1)).toBe(false);
+  });
+
+  test('install.ps1 puts the directory on the session PATH and the user PATH, unless VELXIO_CLI_NO_MODIFY_PATH', () => {
+    const body = code(ps1);
+    expect(body).toContain('$env:Path = "$BinDir;$env:Path"');
+    expect(body).toContain('$env:VELXIO_CLI_NO_MODIFY_PATH');
+    // 1, true or yes only: a 0 someone exported must not switch it on.
+    expect(body).toContain("@('1', 'true', 'yes') -contains ([string]$env:VELXIO_CLI_NO_MODIFY_PATH).Trim()");
+    expect(/if \(\$env:VELXIO_CLI_NO_MODIFY_PATH\)/.test(body)).toBe(false);
+    // The checksum comes before anything is installed or any PATH is touched.
+    expect(body.indexOf('SHA256 mismatch')).toBeGreaterThan(0);
+    expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('Expand-Archive'));
+    expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('$env:Path = '));
+  });
+
+  test('install.sh runs nothing when cut short, never evals, and checks the sum before it installs', () => {
+    expect(sh.trimEnd().endsWith('\nmain "$@"')).toBe(true);
+    expect(/(^|[^A-Za-z_])eval([^A-Za-z_]|$)/m.test(code(sh))).toBe(false);
+    const body = code(sh);
+    expect(body.indexOf('SHA256 mismatch')).toBeGreaterThan(0);
+    expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('install -m 0755'));
+    expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('\n    link_on_path'));
+    // Pipelines written from the docs run ~/.velxio/bin/velxio-cli: that stays the place.
+    expect(body).toContain('BIN_DIR="$HOME/.velxio/bin"');
+    // The binary is started under a second name before it replaces an earlier install or gets a link.
+    expect(body.indexOf('"$NEW" version')).toBeGreaterThan(0);
+    expect(body.indexOf('"$NEW" version')).toBeLessThan(body.indexOf('mv -f "$NEW" "$BIN_DIR/velxio-cli"'));
+    expect(body.indexOf('mv -f "$NEW" "$BIN_DIR/velxio-cli"')).toBeLessThan(body.indexOf('\n    link_on_path'));
+    // A link of the person's own is never overwritten.
+    expect(body).not.toContain('ln -sf');
+    // No new ~/.bash_profile: a login bash would stop reading ~/.profile.
+    expect(/\[ "\$OS" = "macOS" \]; then add_to_profile "\$HOME\/\.bash_profile"/.test(body)).toBe(false);
+    expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('\n  mkdir -p "$BIN_DIR"'));
   });
 });
