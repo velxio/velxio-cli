@@ -182,10 +182,14 @@ with open(sys.argv[2], "w") as f:
 httpd.serve_forever()
 ' "$REL" "$T/port.tmp" > "$T/server.log" 2>&1 &
 SERVER_PID=$!
+# A cold python3 on a busy hosted runner can take well over 10 s to come up
+# (the macOS leg once did), so wait up to a minute, and stop at once if the
+# server process has died.
 i=0
 while [ ! -s "$T/port.tmp" ]; do
   i=$((i + 1))
-  [ "$i" -le 100 ] || { echo "test-install.sh: the loopback server did not start"; cat "$T/server.log"; exit 1; }
+  kill -0 "$SERVER_PID" 2>/dev/null || { echo "test-install.sh: the loopback server exited before it listened"; cat "$T/server.log"; exit 1; }
+  [ "$i" -le 600 ] || { echo "test-install.sh: the loopback server did not start within 60 s"; cat "$T/server.log"; exit 1; }
   sleep 0.1
 done
 PORT=$(cat "$T/port.tmp")
