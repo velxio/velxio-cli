@@ -32,3 +32,40 @@ jobs:
             --target=bun-linux-x64 ./src/cli.ts --outfile dist/velxio-cli
           version="$(bun -e 'process.stdout.write(require("./package.json").version)')"
           bun scripts/smoke-compiled.ts --binary dist/velxio-cli --expect-version "$version" --stage-installer
+
+  # install.sh and install.ps1 are served from main: merging a change to them
+  # hands it to everyone who installs from then on, with no release in between.
+  # So each one runs here as a person runs it (piped into sh, handed to
+  # Invoke-Expression), on its own system, against the latest published
+  # release: the /releases/latest redirect, the asset and SHA256SUMS. These
+  # three legs are required checks.
+  installers:
+    name: installers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install.sh, piped into sh
+        if: runner.os != 'Windows'
+        run: sh scripts/test-install.sh
+      - name: install.sh, piped into bash
+        if: runner.os != 'Windows'
+        env:
+          VELXIO_TEST_SH: bash
+        run: sh scripts/test-install.sh
+      # Both editions: they differ exactly where an installer lives (web
+      # requests, redirects, native commands), and Windows ships only 5.1.
+      - name: install.ps1 in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/test-install.ps1
+      - name: install.ps1 in PowerShell 7
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-install.ps1

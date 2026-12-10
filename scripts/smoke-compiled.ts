@@ -303,6 +303,9 @@ async function checkInstaller(downloadDir: string, tag: string, expected: string
       VELXIO_CLI_VERSION: tag,
       VELXIO_CLI_DOWNLOAD_BASE: `${stub.url}/download`,
       VELXIO_CLI_BIN_DIR: binDir,
+      // install.ps1 puts its directory on the user PATH unless told not to;
+      // this one is deleted a few lines down.
+      VELXIO_CLI_NO_MODIFY_PATH: '1',
       HOME: path.join(dir, 'home'),
     });
     fs.mkdirSync(env.HOME!, { recursive: true });

@@ -262,6 +262,28 @@ describe('every workflow', () => {
   });
 });
 
+describe('C22: the installers are tested where they run, before a merge serves them', () => {
+  const CI = load('ci.yml');
+  const job = CI.jobs.installers as Job & { strategy?: { matrix?: { os?: string[] } } };
+  const steps = (job?.steps ?? []) as Array<Step & { shell?: string }>;
+
+  test('ci.yml runs them on every pull request, on Linux, macOS and Windows', () => {
+    expect(Object.keys(CI.on)).toContain('pull_request');
+    expect(job).toBeDefined();
+    expect([...(job.strategy?.matrix?.os ?? [])].sort()).toEqual(['macos-latest', 'ubuntu-latest', 'windows-latest']);
+    expect(job['runs-on']).toBe('${{ matrix.os }}');
+  });
+
+  test('install.sh off Windows; install.ps1 in both PowerShell editions on Windows', () => {
+    const sh = steps.filter((s) => /scripts\/test-install\.sh/.test(s.run ?? ''));
+    expect(sh.length).toBeGreaterThanOrEqual(1);
+    for (const s of sh) expect(s.if).toBe("runner.os != 'Windows'");
+    const ps = steps.filter((s) => /scripts\/test-install\.ps1/.test(s.run ?? ''));
+    expect(ps.map((s) => s.shell).sort()).toEqual(['powershell', 'pwsh']);
+    for (const s of ps) expect(s.if).toBe("runner.os == 'Windows'");
+  });
+});
+
 describe('C3: the snapshot, refreshed by pull request, checked at release', () => {
   const SNAP = load('snapshot.yml');
   const snapText = fs.readFileSync(path.join(WORKFLOWS, 'snapshot.yml'), 'utf8');
