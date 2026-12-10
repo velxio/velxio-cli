@@ -4,6 +4,43 @@ Each `## <version>` section is the text of that GitHub release; the release
 workflow refuses a tag without one. A published release is never rebuilt or
 re-uploaded: a broken release is fixed by the next patch version.
 
+## Installers (2026-12, no release)
+
+`install.sh` and `install.ps1` are served from `main`, so these changes
+reach everyone who installs from the day they are merged. The binaries are
+the ones of 0.2.4.
+
+- Windows: `velxio-cli` works in the same PowerShell window right after
+  `irm https://velxio.dev/ci/install.ps1 | iex`. The installer adds its
+  directory to the user `PATH` and to the session's (it only printed a line
+  to paste). `VELXIO_CLI_NO_MODIFY_PATH=1` keeps both as they are. A user
+  `PATH` entry such as `%USERPROFILE%\bin` is written back unexpanded.
+- Windows: the installer no longer leaves `$ErrorActionPreference = 'Stop'`
+  (or anything else) behind in the session it was run in, and an error is
+  thrown instead of closing the window. It runs in Windows PowerShell 5.1
+  and PowerShell 7, from a 32-bit PowerShell on 64-bit Windows, and on
+  Windows on ARM (the x64 build).
+- Windows: the latest version is read from the redirect of
+  `github.com/velxio/velxio-cli/releases/latest`, as `install.sh` already
+  did. Neither installer calls the GitHub API, whose anonymous limit of 60
+  calls an hour per address a classroom behind one router used up.
+- Linux and macOS: the one-liner works at once when it can. The binary
+  still lands in `~/.velxio/bin`, so `~/.velxio/bin/velxio-cli` in a
+  pipeline keeps working; when that directory is not on `PATH`, the
+  installer links it from the first of `~/.local/bin`, `~/bin` and
+  `/usr/local/bin` that is on `PATH` and writable. When none is, it prints
+  the one `export PATH` line, as before. `VELXIO_CLI_BIN_DIR` still decides
+  when set, and then no link is made.
+- Linux and macOS: `--modify-path` (`curl ... | sh -s -- --modify-path`, or
+  `VELXIO_CLI_MODIFY_PATH=1`) writes that line once to the profile of your
+  shell. Without it no shell profile is written.
+- Both end with `next: velxio-cli login`, name another `velxio-cli` that
+  comes earlier on `PATH`, and touch nothing before the download has passed
+  its SHA-256 check.
+- `scripts/test-install.sh` and `scripts/test-install.ps1` run the
+  installers the way a person does, on Linux, macOS and Windows runners
+  (Windows PowerShell 5.1 and PowerShell 7), on every pull request.
+
 ## 0.2.4
 
 **Boards.**
