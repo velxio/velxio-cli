@@ -14,14 +14,17 @@
 # directory), so a pipeline that runs ~/.velxio/bin/velxio-cli keeps working.
 # When that directory is not on PATH, the first of ~/.local/bin, ~/bin and
 # /usr/local/bin that is on PATH and writable gets a link to the binary, so
-# `velxio-cli` works on the next line. When none is, the one export line to
+# `velxio-cli` works on the next line (a velxio-cli of your own that is
+# already there is never replaced). When none is, the one export line to
 # run is printed. Other writable PATH entries are left alone: they are often
 # a Python virtualenv or one version of a language toolchain.
 #
 # --modify-path (or VELXIO_CLI_MODIFY_PATH=1) writes that export line to the
-# profile of your shell (~/.zshrc, ~/.bashrc, fish's config.fish, else
-# ~/.profile) when neither the directory nor a link is on PATH. Without it
-# no shell profile is ever written.
+# profile of your shell when neither the directory nor a link is on PATH:
+# ~/.zshrc; ~/.bashrc plus the file a login bash reads (the first that exists
+# of ~/.bash_profile and ~/.bash_login; on macOS else ~/.profile); fish's
+# config.fish; else ~/.profile. csh and tcsh get the setenv line printed and
+# no file written. Without it no shell profile is ever written.
 #
 # The latest version is read from the redirect of
 # https://github.com/velxio/velxio-cli/releases/latest, never from the GitHub
@@ -87,10 +90,18 @@ link_on_path() {
         *) continue ;;
       esac
     fi
-    # A file of that name that is not a link is somebody's own copy: it
-    # stays, and the note about what comes first on PATH names it.
-    if [ -e "$cand/velxio-cli" ] && [ ! -L "$cand/velxio-cli" ]; then return 0; fi
-    if ln -sf "$BIN_DIR/velxio-cli" "$cand/velxio-cli" 2>/dev/null; then
+    if [ -L "$cand/velxio-cli" ] && [ "$(readlink "$cand/velxio-cli" 2>/dev/null || :)" = "$BIN_DIR/velxio-cli" ]; then
+      # Our own link from an earlier install: it already points at the new binary.
+      LINKED="$cand/velxio-cli"
+      return 0
+    fi
+    if [ -e "$cand/velxio-cli" ] || [ -L "$cand/velxio-cli" ]; then
+      # Anything else of that name is the person's own (a copy, a link to a
+      # development build): it stays, and the next candidate is tried.
+      say "$cand/velxio-cli is not this installer's link: left as it is"
+      continue
+    fi
+    if ln -s "$BIN_DIR/velxio-cli" "$cand/velxio-cli" 2>/dev/null; then
       LINKED="$cand/velxio-cli"
       return 0
     fi
@@ -123,32 +134,55 @@ shell_name() {
 path_line() {
   case "$(shell_name)" in
     fish) printf 'set -gx PATH "%s" $PATH' "$1" ;;
+    csh|tcsh) printf 'setenv PATH "%s:$PATH"' "$1" ;;
     *) printf 'export PATH="%s:$PATH"' "$1" ;;
   esac
 }
 
 # add_to_profile <file> <line>: appended once; what the file holds stays.
+# A file that cannot be written is said so: the install itself worked.
 add_to_profile() {
-  if [ -f "$1" ] && grep -Fqx -- "$2" "$1"; then
+  if [ -f "$1" ] && grep -Fqx -- "$2" "$1" 2>/dev/null; then
     say "$1 already adds it to PATH"
     return 0
   fi
-  mkdir -p "$(dirname "$1")"
-  printf '\n# added by the velxio-cli installer\n%s\n' "$2" >> "$1"
-  say "added it to PATH in $1 (every new terminal)"
+  if [ -e "$1" ] && [ ! -w "$1" ]; then
+    say "cannot write $1: add the line below to it yourself"
+    return 0
+  fi
+  if mkdir -p "$(dirname "$1")" 2>/dev/null && { printf '\n# added by the velxio-cli installer\n%s\n' "$2" >> "$1"; } 2>/dev/null; then
+    say "added it to PATH in $1 (every new terminal)"
+  else
+    say "cannot write $1: add the line below to it yourself"
+  fi
+  return 0
 }
 
 modify_path() {
+  if [ -z "${HOME:-}" ]; then
+    say "HOME is not set, so there is no shell profile to write: add the line below to yours"
+    return 0
+  fi
   line=$(path_line "$BIN_DIR")
   case "$(shell_name)" in
     zsh) add_to_profile "${ZDOTDIR:-$HOME}/.zshrc" "$line" ;;
     bash)
       add_to_profile "$HOME/.bashrc" "$line"
-      # A login bash (every Terminal window on macOS) reads ~/.bash_profile
-      # and not ~/.bashrc.
-      if [ -f "$HOME/.bash_profile" ] || [ "$OS" = "macOS" ]; then add_to_profile "$HOME/.bash_profile" "$line"; fi
+      # A login bash (every Terminal window on macOS) does not read
+      # ~/.bashrc. It reads the first that exists of ~/.bash_profile,
+      # ~/.bash_login and ~/.profile, so that one gets the line. Never a new
+      # ~/.bash_profile: creating it would stop bash reading the ~/.profile
+      # the person already has.
+      if [ -f "$HOME/.bash_profile" ]; then
+        add_to_profile "$HOME/.bash_profile" "$line"
+      elif [ -f "$HOME/.bash_login" ]; then
+        add_to_profile "$HOME/.bash_login" "$line"
+      elif [ "$OS" = "macOS" ]; then
+        add_to_profile "$HOME/.profile" "$line"
+      fi
       ;;
     fish) add_to_profile "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" "$line" ;;
+    csh|tcsh) say "csh and tcsh: no file is written; add the line below to your ~/.cshrc or ~/.tcshrc" ;;
     *) add_to_profile "$HOME/.profile" "$line" ;;
   esac
 }
@@ -188,8 +222,17 @@ main() {
     # The latest release redirects to /releases/tag/<tag>. Not the API: see
     # the header.
     command -v curl >/dev/null 2>&1 || die "needs curl to find the latest release (or set VELXIO_CLI_VERSION=v1.2.3)"
-    VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed 's#.*/tag/##')
-    [ -n "$VERSION" ] || die "cannot resolve the latest release"
+    # One HEAD request, not followed: "<status> <where it redirects to>".
+    LATEST_URL="https://github.com/$REPO/releases/latest"
+    rc=0
+    answer=$(curl -sSI -o /dev/null -w '%{http_code} %{redirect_url}' "$LATEST_URL") || rc=$?
+    [ "$rc" -eq 0 ] || die "cannot find the latest release: github.com did not answer (curl exit code $rc). Check the connection, or name a version: VELXIO_CLI_VERSION=v1.2.3"
+    status="${answer%% *}"
+    target="${answer#* }"
+    case "$target" in
+      */releases/tag/*) VERSION="${target##*/releases/tag/}" ;;
+      *) die "cannot find the latest release: $LATEST_URL answered HTTP $status instead of a redirect to a release (429 is too many requests from your address: wait a few minutes). Or name a version: VELXIO_CLI_VERSION=v1.2.3" ;;
+    esac
   fi
   case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
   # Digits and dots only: the version is part of the download URL, and a "/"
@@ -251,9 +294,22 @@ main() {
     BIN_DIR="$HOME/.velxio/bin"
   fi
   mkdir -p "$BIN_DIR"
-  install -m 0755 "$TMP/$ASSET" "$BIN_DIR/velxio-cli"
+  # Under a second name first: it must start before it takes the place of an
+  # earlier install. (Started from here and not from TMP, which may be
+  # mounted noexec.)
+  NEW="$BIN_DIR/velxio-cli.new.$$"
+  install -m 0755 "$TMP/$ASSET" "$NEW"
+  rc=0
+  SAYS=$("$NEW" version 2>/dev/null) || rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$SAYS" ]; then
+    rm -f "$NEW"
+    hint=""
+    [ "$OS" = "Linux" ] && hint=" The Linux build needs glibc: Alpine and other musl systems cannot run it."
+    die "$ASSET does not start on this system (exit code $rc).$hint Nothing was installed or changed."
+  fi
+  mv -f "$NEW" "$BIN_DIR/velxio-cli"
 
-  say "installed $("$BIN_DIR/velxio-cli" version) to $BIN_DIR/velxio-cli"
+  say "installed $SAYS to $BIN_DIR/velxio-cli"
 
   # A directory the person chose is theirs to put on PATH: no link elsewhere.
   LINKED=""
@@ -273,7 +329,7 @@ main() {
     say ""
     if [ "$MODIFY_PATH" = yes ]; then
       modify_path
-      say "for this terminal, run:"
+      say "the line (run it in this terminal too):"
     else
       say "$BIN_DIR is not on your PATH. Run this line, and add it to your shell profile"
       say "(or run the installer again with --modify-path, which adds it for you):"

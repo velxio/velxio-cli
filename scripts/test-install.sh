@@ -53,7 +53,7 @@ CASE=""
 N=0
 fail() { FAILED=$((FAILED + 1)); echo "  FAIL [$CASE] $*"; }
 ok() { echo "  ok   [$CASE] $*"; }
-begin() { CASE="$1"; N=$((N + 1)); H="$T/home-$N"; mkdir -p "$H"; : > "$T/curl.log"; echo "$CASE"; }
+begin() { CASE="$1"; N=$((N + 1)); H="$T/home-$N"; mkdir -p "$H"; : > "$T/curl.log"; rm -f "$T/curl-latest.fake"; echo "$CASE"; }
 
 # A curl that writes down every argument, then runs the real one: the tests
 # read the log to see which addresses the installer asked.
@@ -62,6 +62,9 @@ mkdir -p "$SHIM"
 {
   echo '#!/bin/sh'
   echo "for a in \"\$@\"; do printf '%s\\n' \"\$a\" >> '$T/curl.log'; done"
+  # A case that needs github.com to misbehave writes "<exit code> <output>"
+  # to curl-latest.fake: the request for /releases/latest then gets that.
+  echo "if [ -f '$T/curl-latest.fake' ]; then case \" \$* \" in *releases/latest*) read -r rc out < '$T/curl-latest.fake'; printf '%s' \"\$out\"; exit \"\$rc\" ;; esac; fi"
   echo "exec '$REAL_CURL' \"\$@\""
 } > "$SHIM/curl"
 chmod 0755 "$SHIM/curl"
@@ -69,6 +72,18 @@ chmod 0755 "$SHIM/curl"
 # The system directories every case keeps on PATH. A normal user cannot write
 # to them, so the installer's choice depends only on what a case adds.
 SYS="/usr/bin:/bin"
+
+# A PATH entry whose uname says Darwin: the macOS branches of the installer,
+# on any system. The loopback release carries the binary under the macOS
+# name too.
+DARWIN="$T/darwin"
+mkdir -p "$DARWIN"
+REAL_UNAME=$(command -v uname)
+{
+  echo '#!/bin/sh'
+  echo "case \"\${1:-}\" in -s) echo Darwin ;; *) exec '$REAL_UNAME' \"\$@\" ;; esac"
+} > "$DARWIN/uname"
+chmod 0755 "$DARWIN/uname"
 
 # run_install <PATH> <SHELL> [NAME=value ...] [-- installer args]
 # Runs `cat install.sh | sh -s -- args` with nothing in the environment but
@@ -171,6 +186,16 @@ cp "$BINARY" "$REL/download/$VERSION/$ASSET"
 cp "$BINARY" "$REL/bad/$VERSION/$ASSET"
 if command -v sha256sum >/dev/null 2>&1; then SUM=$(sha256sum "$REL/download/$VERSION/$ASSET" | awk '{print $1}'); else SUM=$(shasum -a 256 "$REL/download/$VERSION/$ASSET" | awk '{print $1}'); fi
 printf '%s  %s\n' "$SUM" "$ASSET" > "$REL/download/$VERSION/SHA256SUMS"
+MAC_ASSET="velxio-cli_${VERSION}_macOS_${ARCH}"
+if [ "$MAC_ASSET" != "$ASSET" ]; then
+  cp "$BINARY" "$REL/download/$VERSION/$MAC_ASSET"
+  printf '%s  %s\n' "$SUM" "$MAC_ASSET" >> "$REL/download/$VERSION/SHA256SUMS"
+fi
+# A release whose binary does not start here (what Alpine makes of ours).
+mkdir -p "$REL/broken/$VERSION"
+printf '#!/bin/sh\necho "cannot run" >&2\nexit 1\n' > "$REL/broken/$VERSION/$ASSET"
+if command -v sha256sum >/dev/null 2>&1; then BSUM=$(sha256sum "$REL/broken/$VERSION/$ASSET" | awk '{print $1}'); else BSUM=$(shasum -a 256 "$REL/broken/$VERSION/$ASSET" | awk '{print $1}'); fi
+printf '%s  %s\n' "$BSUM" "$ASSET" > "$REL/broken/$VERSION/SHA256SUMS"
 printf '%s  %s\n' "0000000000000000000000000000000000000000000000000000000000000000" "$ASSET" > "$REL/bad/$VERSION/SHA256SUMS"
 
 python3 -I -c '
@@ -280,6 +305,7 @@ run_install "$P" /bin/bash "$BASE" "$PIN"
 expect_code 0
 expect_file "$H/.velxio/bin/velxio-cli"
 if [ ! -L "$H/.local/bin/velxio-cli" ] && [ "$(as_user "$P" "velxio-cli")" = "mine" ]; then ok "the file is as it was"; else fail "the file in ~/.local/bin was replaced"; fi
+expect_out "$H/.local/bin/velxio-cli is not this installer's link"
 expect_out "export PATH=\"$H/.velxio/bin:\$PATH\""
 
 begin "VELXIO_CLI_BIN_DIR decides, and gets no link elsewhere"
@@ -359,6 +385,143 @@ run_install "$P" /bin/bash "$BASE" "$PIN"
 expect_code 0
 expect_link "$H/.local/bin/velxio-cli" "$H/.velxio/bin/velxio-cli"
 expect_out "note: another velxio-cli comes first on your PATH: $H/old/velxio-cli"
+
+begin "your own file in ~/.local/bin stays, is named, and ~/bin gets the link"
+mkdir -p "$H/.local/bin" "$H/bin"
+printf '#!/bin/sh\necho mine\n' > "$H/.local/bin/velxio-cli"
+chmod 0755 "$H/.local/bin/velxio-cli"
+P="$H/bin:$H/.local/bin:$SYS"
+run_install "$P" /bin/bash "$BASE" "$PIN"
+expect_code 0
+if [ ! -L "$H/.local/bin/velxio-cli" ] && [ "$("$H/.local/bin/velxio-cli")" = "mine" ]; then ok "the file is as it was"; else fail "the file in ~/.local/bin was replaced"; fi
+expect_out "$H/.local/bin/velxio-cli is not this installer's link"
+expect_link "$H/bin/velxio-cli" "$H/.velxio/bin/velxio-cli"
+expect_no_out "export PATH"
+expect_version "$P"
+
+begin "your own link in ~/.local/bin (a development build) stays, is named, and ~/bin gets the link"
+mkdir -p "$H/.local/bin" "$H/bin" "$H/dev"
+printf '#!/bin/sh\necho dev build\n' > "$H/dev/velxio-cli"
+chmod 0755 "$H/dev/velxio-cli"
+ln -s "$H/dev/velxio-cli" "$H/.local/bin/velxio-cli"
+P="$H/.local/bin:$H/bin:$SYS"
+run_install "$P" /bin/bash "$BASE" "$PIN"
+expect_code 0
+expect_link "$H/.local/bin/velxio-cli" "$H/dev/velxio-cli"
+expect_out "$H/.local/bin/velxio-cli is not this installer's link"
+expect_link "$H/bin/velxio-cli" "$H/.velxio/bin/velxio-cli"
+expect_out "note: another velxio-cli comes first on your PATH: $H/.local/bin/velxio-cli"
+
+begin "a binary that does not start: said plainly, no link, an earlier install kept"
+mkdir -p "$H/.local/bin" "$H/.velxio/bin"
+printf '#!/bin/sh\necho velxio-cli 0.0.1\n' > "$H/.velxio/bin/velxio-cli"
+chmod 0755 "$H/.velxio/bin/velxio-cli"
+P="$H/.local/bin:$SYS"
+run_install "$P" /bin/bash "VELXIO_CLI_DOWNLOAD_BASE=http://127.0.0.1:$PORT/broken" "$PIN"
+expect_fail
+expect_out "does not start on this system"
+expect_no_out "installed velxio-cli"
+expect_no_out "next: velxio-cli login"
+expect_no_file "$H/.local/bin/velxio-cli"
+if [ "$("$H/.velxio/bin/velxio-cli")" = "velxio-cli 0.0.1" ]; then ok "the earlier install still answers"; else fail "the earlier install was replaced by a binary that does not start"; fi
+if [ "$(ls "$H/.velxio/bin" | wc -l | tr -d ' ')" = 1 ]; then ok "nothing else is left in ~/.velxio/bin"; else fail "leftovers in ~/.velxio/bin: $(ls "$H/.velxio/bin" | tr '\n' ' ')"; fi
+
+# A shell that answers uname itself (busybox sh runs its own applet) never
+# sees the stub: the case that needs it is then left out, and said.
+if [ "$(env -i "PATH=$DARWIN:$SYS" $TEST_SH -c 'uname -s' 2>/dev/null || :)" = "Darwin" ]; then
+  begin "macOS, bash, no ~/.bash_profile: ~/.profile gets the line and no ~/.bash_profile appears"
+  printf '%s\n' 'FROM_PROFILE=1' > "$H/.profile"
+  P="$DARWIN:$SYS"
+  LINE="export PATH=\"$H/.velxio/bin:\$PATH\""
+  run_install "$P" /bin/bash "$BASE" "$PIN" -- --modify-path
+  expect_code 0
+  expect_no_file "$H/.bash_profile"
+  expect_no_file "$H/.bash_login"
+  if [ "$(sed -n 1p "$H/.profile")" = 'FROM_PROFILE=1' ] && [ "$(count_lines "$LINE" "$H/.profile")" -eq 1 ]; then ok "~/.profile keeps its first line and has the PATH line once"; else fail "~/.profile is not as wanted"; cat "$H/.profile"; fi
+  if [ "$(count_lines "$LINE" "$H/.bashrc")" -eq 1 ]; then ok "~/.bashrc has the line too"; else fail "~/.bashrc lacks the line"; fi
+else
+  echo "macOS, bash, no ~/.bash_profile: skipped ($TEST_SH does not take uname from PATH)"
+fi
+
+begin "macOS, bash, ~/.bash_login exists: it gets the line (bash reads it before ~/.profile)"
+printf '%s\n' 'FROM_PROFILE=1' > "$H/.profile"
+printf '%s\n' '# login' > "$H/.bash_login"
+P="$DARWIN:$SYS"
+LINE="export PATH=\"$H/.velxio/bin:\$PATH\""
+run_install "$P" /bin/bash "$BASE" "$PIN" -- --modify-path
+expect_code 0
+expect_no_file "$H/.bash_profile"
+if [ "$(count_lines "$LINE" "$H/.bash_login")" -eq 1 ]; then ok "~/.bash_login has the line"; else fail "~/.bash_login lacks the line"; fi
+if [ "$(count_lines "$LINE" "$H/.profile")" -eq 0 ]; then ok "~/.profile is untouched"; else fail "~/.profile was changed"; fi
+
+begin "macOS, bash, ~/.bash_profile exists: it gets the line"
+printf '%s\n' '# mine' > "$H/.bash_profile"
+P="$DARWIN:$SYS"
+LINE="export PATH=\"$H/.velxio/bin:\$PATH\""
+run_install "$P" /bin/bash "$BASE" "$PIN" -- --modify-path
+expect_code 0
+if [ "$(count_lines "$LINE" "$H/.bash_profile")" -eq 1 ]; then ok "~/.bash_profile has the line"; else fail "~/.bash_profile lacks the line"; fi
+expect_no_file "$H/.profile"
+
+if [ "$(id -u)" -ne 0 ]; then
+  begin "--modify-path with a profile that cannot be written: the install stands, the line is given"
+  printf '%s\n' '# mine' > "$H/.zshrc"
+  chmod 0444 "$H/.zshrc"
+  P="$SYS"
+  run_install "$P" /bin/zsh "$BASE" "$PIN" -- --modify-path
+  expect_code 0
+  expect_file "$H/.velxio/bin/velxio-cli"
+  expect_out "cannot write $H/.zshrc"
+  expect_out "  export PATH=\"$H/.velxio/bin:\$PATH\""
+  expect_no_out "cannot create"
+  expect_no_out "Permission denied"
+  expect_out "next: velxio-cli login"
+fi
+
+begin "--modify-path with csh or tcsh: the setenv line, and no profile is written"
+P="$SYS"
+run_install "$P" /bin/tcsh "$BASE" "$PIN" -- --modify-path
+expect_code 0
+expect_out "  setenv PATH \"$H/.velxio/bin:\$PATH\""
+expect_no_out "export PATH"
+expect_no_profiles
+expect_no_file "$H/.cshrc"
+expect_no_file "$H/.tcshrc"
+
+begin "--modify-path without HOME (VELXIO_CLI_BIN_DIR set): installed, no profile, no shell error"
+P="$SYS"
+D="$T/nohome-bin"
+ri_h="$H"
+CODE=0
+(cd "$ri_h" && env -i "PATH=$SHIM:$P" "SHELL=/bin/bash" "$BASE" "$PIN" "VELXIO_CLI_BIN_DIR=$D" $TEST_SH -s -- --modify-path < "$INSTALLER") > "$OUT" 2>&1 || CODE=$?
+expect_code 0
+expect_file "$D/velxio-cli"
+expect_out "HOME is not set"
+expect_no_out "parameter not set"
+expect_no_out "unbound variable"
+expect_out "  export PATH=\"$D:\$PATH\""
+
+begin "the latest release cannot be found: the reason is said, nothing is downloaded"
+P="$SYS"
+echo "0 429 " > "$T/curl-latest.fake"
+run_install "$P" /bin/bash
+expect_fail
+expect_out "cannot find the latest release"
+expect_out "HTTP 429"
+expect_no_out "the version must look like"
+expect_no_file "$H/.velxio"
+echo "6 000 " > "$T/curl-latest.fake"
+run_install "$P" /bin/bash
+expect_fail
+expect_out "cannot find the latest release"
+expect_no_out "the version must look like"
+echo "0 302 https://github.com/velxio/velxio-cli/releases/tag/v1/../x" > "$T/curl-latest.fake"
+run_install "$P" /bin/bash
+expect_fail
+expect_out "the version must look like"
+expect_no_file "$H/.velxio"
+if grep -q "releases/download" "$T/curl.log"; then fail "a download was asked for"; else ok "no download was asked for"; fi
+rm -f "$T/curl-latest.fake"
 
 begin "a wrong checksum installs nothing"
 mkdir -p "$H/.local/bin"

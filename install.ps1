@@ -9,7 +9,8 @@
 # next line. Works in Windows PowerShell 5.1 and in PowerShell 7.
 #
 #   $env:VELXIO_CLI_BIN_DIR = 'D:\tools\bin'     install there instead
-#   $env:VELXIO_CLI_NO_MODIFY_PATH = '1'         leave both PATHs alone
+#   $env:VELXIO_CLI_NO_MODIFY_PATH = '1'         leave both PATHs alone (1, true or yes;
+#                                                anything else, 0 included, is not set)
 #
 # `irm | iex` runs this text inside your own session. So all of it sits in
 # one `& { ... }` block: the preferences it sets, its variables and its
@@ -145,7 +146,9 @@
     Write-Host "installed $installed to $Exe"
     if ($arch -eq 'ARM64') { Write-Host 'note: this is the x64 build; Windows on ARM runs it through its x64 emulation' }
 
-    if ($env:VELXIO_CLI_NO_MODIFY_PATH) {
+    # 1, true or yes: a 0 or a false someone exported must not switch it on.
+    $noModifyPath = @('1', 'true', 'yes') -contains ([string]$env:VELXIO_CLI_NO_MODIFY_PATH).Trim()
+    if ($noModifyPath) {
       if (-not (Test-PathEntry $env:Path $BinDir)) {
         Write-Host ''
         Write-Host "$BinDir is not on your PATH (VELXIO_CLI_NO_MODIFY_PATH is set). For this window:"

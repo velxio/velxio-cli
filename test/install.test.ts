@@ -179,6 +179,9 @@ describe('C22: what both installers must never do', () => {
     const body = code(ps1);
     expect(body).toContain('$env:Path = "$BinDir;$env:Path"');
     expect(body).toContain('$env:VELXIO_CLI_NO_MODIFY_PATH');
+    // 1, true or yes only: a 0 someone exported must not switch it on.
+    expect(body).toContain("@('1', 'true', 'yes') -contains ([string]$env:VELXIO_CLI_NO_MODIFY_PATH).Trim()");
+    expect(/if \(\$env:VELXIO_CLI_NO_MODIFY_PATH\)/.test(body)).toBe(false);
     // The checksum comes before anything is installed or any PATH is touched.
     expect(body.indexOf('SHA256 mismatch')).toBeGreaterThan(0);
     expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('Expand-Archive'));
@@ -194,6 +197,14 @@ describe('C22: what both installers must never do', () => {
     expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('\n    link_on_path'));
     // Pipelines written from the docs run ~/.velxio/bin/velxio-cli: that stays the place.
     expect(body).toContain('BIN_DIR="$HOME/.velxio/bin"');
+    // The binary is started under a second name before it replaces an earlier install or gets a link.
+    expect(body.indexOf('"$NEW" version')).toBeGreaterThan(0);
+    expect(body.indexOf('"$NEW" version')).toBeLessThan(body.indexOf('mv -f "$NEW" "$BIN_DIR/velxio-cli"'));
+    expect(body.indexOf('mv -f "$NEW" "$BIN_DIR/velxio-cli"')).toBeLessThan(body.indexOf('\n    link_on_path'));
+    // A link of the person's own is never overwritten.
+    expect(body).not.toContain('ln -sf');
+    // No new ~/.bash_profile: a login bash would stop reading ~/.profile.
+    expect(/\[ "\$OS" = "macOS" \]; then add_to_profile "\$HOME\/\.bash_profile"/.test(body)).toBe(false);
     expect(body.indexOf('SHA256 mismatch')).toBeLessThan(body.indexOf('\n  mkdir -p "$BIN_DIR"'));
   });
 });

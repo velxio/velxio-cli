@@ -59,6 +59,10 @@ function Count-PathEntry([string]$PathValue, [string]$Dir) {
   $want = $Dir.TrimEnd('\')
   return @(($PathValue -split ';') | Where-Object { $_ -and ($_.TrimEnd('\') -ieq $want) }).Count
 }
+function Remove-PathEntry([string]$PathValue, [string]$Dir) {
+  $want = $Dir.TrimEnd('\')
+  return (@(($PathValue -split ';') | Where-Object { $_ -and ($_.TrimEnd('\') -ine $want) }) -join ';')
+}
 # Runs a native command with stderr folded in, and returns its lines as
 # text. Windows PowerShell turns stderr lines into error records, which stop
 # the script under 'Stop': the preference is lowered for the call only.
@@ -161,6 +165,42 @@ try {
   Check ((Count-PathEntry (Get-UserPathRaw) $BinTwo) -eq 0) 'the user PATH does not hold the directory'
   Check ((Count-PathEntry $env:Path $BinTwo) -eq 0) 'the session PATH does not hold the directory'
   $env:VELXIO_CLI_NO_MODIFY_PATH = $null
+
+  # -------------------------------------------------------------------------
+  Section 'no VELXIO_CLI_BIN_DIR: the default $HOME\.velxio\bin; and VELXIO_CLI_NO_MODIFY_PATH=0 is not "set"'
+  $defaultRoot = Join-Path $HOME '.velxio'
+  $defaultDir = Join-Path $defaultRoot 'bin'
+  $defaultExe = Join-Path $defaultDir 'velxio-cli.exe'
+  if (Test-Path $defaultExe) {
+    Write-Host "  skipped: $defaultExe is a real install, which this test does not touch"
+  } else {
+    $hadDir = Test-Path $defaultDir
+    $hadRoot = Test-Path $defaultRoot
+    $env:VELXIO_CLI_BIN_DIR = $null
+    $env:VELXIO_CLI_NO_MODIFY_PATH = '0'
+    try {
+      $threw = $null
+      try { Invoke-Expression $InstallerText } catch { $threw = $_ }
+      Check ($null -eq $threw) "the install succeeded$(if ($threw) { ": $threw" })"
+      Check (Test-Path $defaultExe) "installed $defaultExe"
+      Check ((Count-PathEntry (Get-UserPathRaw) $defaultDir) -eq 1) "the user PATH holds $defaultDir once (found $(Count-PathEntry (Get-UserPathRaw) $defaultDir))"
+      Check ((Count-PathEntry $env:Path $defaultDir) -eq 1) "the session PATH holds it once (found $(Count-PathEntry $env:Path $defaultDir))"
+      $saidDefault = ''
+      if (Test-Path $defaultExe) { $saidDefault = [string](& $defaultExe version) }
+      Check ($saidDefault -match '\Avelxio-cli [0-9]+\.[0-9]+\.[0-9]+\z') "it answers: $saidDefault"
+    } finally {
+      # Tidy even on a throwaway runner: the binary, the directories this
+      # case made, and the PATH entry in the registry and in the session.
+      $env:VELXIO_CLI_NO_MODIFY_PATH = $null
+      Remove-Item -Force $defaultExe -ErrorAction SilentlyContinue
+      if (-not $hadDir) { Remove-Item -Recurse -Force $defaultDir -ErrorAction SilentlyContinue }
+      if ((-not $hadRoot) -and (Test-Path $defaultRoot) -and (@(Get-ChildItem -Force $defaultRoot).Count -eq 0)) { Remove-Item -Force $defaultRoot -ErrorAction SilentlyContinue }
+      $kindNow = Get-UserPathKind
+      if ($null -ne $kindNow) { Set-UserPathRaw (Remove-PathEntry (Get-UserPathRaw) $defaultDir) $kindNow }
+      $env:Path = Remove-PathEntry $env:Path $defaultDir
+    }
+    Check ((Count-PathEntry (Get-UserPathRaw) $defaultDir) -eq 0) 'the user PATH entry of this case is gone again'
+  }
 
   # -------------------------------------------------------------------------
   Section 'a failed install: an error to catch, nothing installed, the session as it was'

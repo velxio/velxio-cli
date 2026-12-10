@@ -33,7 +33,13 @@ the ones of 0.2.4.
   when set, and then no link is made.
 - Linux and macOS: `--modify-path` (`curl ... | sh -s -- --modify-path`, or
   `VELXIO_CLI_MODIFY_PATH=1`) writes that line once to the profile of your
-  shell. Without it no shell profile is written.
+  shell. Without it no shell profile is written. A `~/.bash_profile` is
+  never created (it would hide your `~/.profile`), csh and tcsh get the
+  `setenv` line printed, and a profile that cannot be written is said so.
+- Linux and macOS: a binary that does not start on the system (Alpine and
+  other musl Linux) fails the install with that reason, and an earlier
+  install stays. A latest release that cannot be found says why (the HTTP
+  status) instead of complaining about the version.
 - Both end with `next: velxio-cli login`, name another `velxio-cli` that
   comes earlier on `PATH`, and touch nothing before the download has passed
   its SHA-256 check.
