@@ -111,3 +111,23 @@ export function rp2ElfToBin(bytes: Uint8Array, file = 'firmware.elf'): { bin: Ui
   }
   return { bin: flattenSegments(inFlash, RP2_FLASH_BASE), skipped: elf.segments.length - inFlash.length };
 }
+
+export const STM32_FLASH_BASE = 0x08000000;
+/** The largest flash of the F1, F2 and F4 (an F42x's). The server knows the board's own. */
+export const STM32_FLASH_SIZE = 2 * 1024 * 1024;
+
+/**
+ * STM32: what the flash holds from 0x08000000 on, with 0xFF gaps. A program
+ * linked behind a bootloader keeps its place, so the server can say so.
+ */
+export function stm32ElfToBin(bytes: Uint8Array, file = 'firmware.elf'): { bin: Uint8Array; skipped: number } {
+  const elf = parseElf(bytes, file);
+  if (elf.machine !== EM_ARM) throw configError(`${file}: expected an ARM ELF, got ${machineName(elf.machine)}`);
+  const inFlash = elf.segments.filter((s) => s.addr >= STM32_FLASH_BASE && s.addr + s.data.length <= STM32_FLASH_BASE + STM32_FLASH_SIZE);
+  if (!inFlash.length) {
+    throw configError(`${file}: no segments in flash (0x08000000..); is this a build that runs from RAM, or for another chip?`, [
+      'link the program for the flash of the board, or pass the .bin or .hex instead',
+    ]);
+  }
+  return { bin: flattenSegments(inFlash, STM32_FLASH_BASE), skipped: elf.segments.length - inFlash.length };
+}

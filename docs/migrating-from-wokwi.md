@@ -57,7 +57,7 @@ Read as-is:
 [wokwi]
 version = 1
 firmware = "build/firmware.bin"   # used
-elf = "build/firmware.elf"        # used when firmware is absent (AVR, RP2040, XIAO); ESP32 ELF in phase 3
+elf = "build/firmware.elf"        # used when firmware is absent (AVR, RP2040, XIAO, STM32); ESP32 ELF in phase 3
 gdbServerPort = 3333              # warning: not supported
 rfc2217ServerPort = 4000          # warning: not supported
 vcdFile = "trace.vcd"             # warning: not supported (phase 4)
@@ -125,8 +125,8 @@ steps arrive in phase 3. All timing is simulated time. See
   same way; ESP-IDF projects can point `flasher_args` at
   `build/flasher_args.json`.
 - A lone `app.bin` is refused with the `esptool.py merge_bin` hint.
-- Pico `.uf2` and `.elf` are flattened to a flash image; AVR `.elf` becomes
-  Intel HEX.
+- Pico `.uf2` and `.elf`, and an STM32's `.elf`, are flattened to a flash
+  image; AVR `.elf` becomes Intel HEX.
 - The bootloader's chip id must match the board (an ESP32-C3 image on an
   `esp32-s3` board is `firmware_format_mismatch`).
 

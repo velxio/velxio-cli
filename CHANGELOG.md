@@ -4,6 +4,13 @@ Each `## <version>` section is the text of that GitHub release; the release
 workflow refuses a tag without one. A published release is never rebuilt or
 re-uploaded: a broken release is fixed by the next patch version.
 
+## Unreleased
+
+- STM32 boards take firmware: the `.bin`, the `.hex` or the `.elf` of the
+  build. The ELF becomes what the flash holds from `0x08000000` on; a program
+  linked to run behind a bootloader keeps its place, and the server refuses it
+  with the reason.
+
 ## Installers (2026-12, no release)
 
 `install.sh` and `install.ps1` are served from `main`, so these changes

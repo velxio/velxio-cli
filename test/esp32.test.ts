@@ -329,7 +329,7 @@ describe('firmware for a board this build does not know (stale snapshot)', () =>
     try {
       const future = { ...boardByKind('arduino-uno')!, kind: 'future-board', family: 'future-family' as unknown as Family, formats: ['hex' as const] };
       expect(prepareFirmware(ref, future).format).toBe('hex');
-      expect(thrown(() => prepareFirmware(ref, boardByKind('stm32-bluepill')!)).code).toBe('feature_unsupported');
+      expect(thrown(() => prepareFirmware(ref, { ...future, formats: [] })).code).toBe('feature_unsupported');
     } finally {
       rmTmp(dir);
     }

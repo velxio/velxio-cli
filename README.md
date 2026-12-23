@@ -169,7 +169,7 @@ Names match wokwi-cli's so a migrating job changes one line.
 | flag | meaning |
 |---|---|
 | `--firmware <file>` | `.hex`, `.bin`, `.uf2`, a merged ESP32 image, or ESP-IDF `flasher_args.json` |
-| `--elf <file>` | ELF to convert (AVR, RP2040/RP2350, XIAO ARM; ESP32 ELF arrives in phase 3) |
+| `--elf <file>` | ELF to convert (AVR, RP2040/RP2350, XIAO ARM, STM32; ESP32 ELF arrives in phase 3) |
 | `--diagram-file <file>` | Wokwi-format circuit (default `diagram.json`) |
 | `--project-file <file>` | Velxio `.vlx` project (wins over the diagram) |
 | `--scenario <yaml>` | scenario file (see [docs/scenarios.md](docs/scenarios.md)) |
@@ -255,6 +255,7 @@ The CLI converts what you have into what the board's engine loads:
 |---|---|---|
 | AVR (`arduino-uno`, `arduino-nano`, `arduino-mega`, `attiny85`) | `.hex`, `.elf` | Intel HEX |
 | RP2040 (`raspberry-pi-pico`, `pi-pico-w`) | `.uf2`, `.bin`, `.elf` | flash image |
+| STM32 (`stm32-bluepill`, `stm32-blackpill` and the others) | `.bin`, `.elf`, `.hex` | flash image, or the Intel HEX as it is |
 | ESP32 family (`esp32`, `esp32-s3`, `esp32-c3`, `esp32-c6`) | merged image, `flasher_args.json`, `app.bin` with its bootloader/partition siblings | merged flash image |
 
 `velxio-cli boards` prints the live list, including the boards that are
