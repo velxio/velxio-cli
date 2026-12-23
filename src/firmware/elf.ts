@@ -7,6 +7,8 @@ export const EM_XTENSA = 0x5e;
 export const EM_RISCV = 0xf3;
 
 const PT_LOAD = 1;
+const SHT_NOBITS = 8;
+const SHF_ALLOC = 2;
 
 export interface ElfInfo {
   class: 32 | 64;
@@ -19,7 +21,29 @@ export function isElf(bytes: Uint8Array): boolean {
   return bytes.length >= 52 && bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46;
 }
 
-/** Minimal ELF32/ELF64 little-endian program-header reader. */
+/** The file offset of the first section with loadable bytes in [start, end), or `start` when the file names none. */
+function firstSection(dv: DataView, is64: boolean, start: number, end: number): number {
+  const shoff = is64 ? Number(dv.getBigUint64(40, true)) : dv.getUint32(32, true);
+  const shentsize = dv.getUint16(is64 ? 58 : 46, true);
+  const shnum = dv.getUint16(is64 ? 60 : 48, true);
+  if (!shoff || shoff + shnum * shentsize > dv.byteLength) return start;
+  let first = end;
+  for (let s = shoff; s < shoff + shnum * shentsize; s += shentsize) {
+    const type = dv.getUint32(s + 4, true);
+    const loaded = (dv.getUint32(s + 8, true) & SHF_ALLOC) !== 0;
+    const offset = is64 ? Number(dv.getBigUint64(s + 24, true)) : dv.getUint32(s + 16, true);
+    const size = is64 ? Number(dv.getBigUint64(s + 32, true)) : dv.getUint32(s + 20, true);
+    if (type !== SHT_NOBITS && loaded && size > 0 && offset >= start && offset < first) first = offset;
+  }
+  return first < end ? first : start;
+}
+
+/**
+ * Minimal ELF32/ELF64 little-endian program-header reader. A linker maps the
+ * file's own headers in front of a program that leaves them room in its page
+ * (one linked behind a small bootloader): they are none of the firmware, and
+ * such a segment starts at its first section, as in what objcopy writes.
+ */
 export function parseElf(bytes: Uint8Array, file = 'firmware.elf'): ElfInfo {
   if (!isElf(bytes)) throw configError(`${file}: not an ELF file`);
   const cls = bytes[4];
@@ -50,7 +74,8 @@ export function parseElf(bytes: Uint8Array, file = 'firmware.elf'): ElfInfo {
     }
     if (filesz === 0) continue;
     if (offset + filesz > bytes.length) throw configError(`${file}: PT_LOAD segment ${i} runs past the end of the file`);
-    segments.push({ addr: paddr, data: bytes.subarray(offset, offset + filesz) });
+    const start = offset < phoff + phnum * phentsize ? firstSection(dv, is64, offset, offset + filesz) : offset;
+    segments.push({ addr: paddr + start - offset, data: bytes.subarray(start, offset + filesz) });
   }
   return { class: is64 ? 64 : 32, machine, segments: mergeSegments(segments) };
 }

@@ -65,6 +65,32 @@ export function buildElf32(machine: number, segments: SegmentSpec[]): Uint8Array
   return out;
 }
 
+/**
+ * A minimal ELF32 whose one segment also maps the file's own headers, as a
+ * linker lays out a program with room for them in front of it in its page.
+ */
+export function buildElf32WithHeadersMapped(machine: number, { paddr, data }: SegmentSpec): Uint8Array {
+  const file = buildElf32(machine, [{ paddr, data }]);
+  const start = file.length - data.length;
+  const section = (type: number, flags: number, addr: number, offset: number, size: number) =>
+    [0, type, flags, addr, offset, size, 0, 0, 1, 0].flatMap(u32);
+  const out = new Uint8Array([
+    ...file,
+    ...section(0, 0, 0, 0, 0),
+    ...section(8, 3, 0x20000000, 0, 64), // .bss: no bytes in the file
+    ...section(1, 6, paddr, start, data.length), // .text
+    ...section(1, 0, 0, 4, 8), // .comment: not loaded
+  ]);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(32, file.length, true); // e_shoff
+  dv.setUint16(48, 4, true); // e_shnum
+  dv.setUint32(52 + 4, 0, true); // p_offset
+  dv.setUint32(52 + 8, paddr - start, true); // p_vaddr
+  dv.setUint32(52 + 12, paddr - start, true); // p_paddr
+  dv.setUint32(52 + 16, start + data.length, true); // p_filesz
+  return out;
+}
+
 export interface Uf2BlockSpec {
   addr: number;
   data: Uint8Array;

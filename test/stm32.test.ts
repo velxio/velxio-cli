@@ -3,7 +3,7 @@ import path from 'node:path';
 import { boardByKind, type BoardCapability } from '../src/capabilities/index.ts';
 import { prepareFirmware } from '../src/firmware/detect.ts';
 import { EM_ARM, EM_AVR, stm32ElfToBin } from '../src/firmware/elf.ts';
-import { buildElf32, buildUf2, hexRecord } from './helpers/binaries.ts';
+import { buildElf32, buildElf32WithHeadersMapped, buildUf2, hexRecord } from './helpers/binaries.ts';
 import { thrown } from './helpers/thrown.ts';
 import { rmTmp, tmpProject } from './helpers/tmp.ts';
 
@@ -39,6 +39,12 @@ describe('STM32 firmware', () => {
     expect(bin.length).toBe(0x2000 + code.length);
     expect(bin[0]).toBe(0xff);
     expect([...bin.subarray(0x2000)]).toEqual([...code]);
+  });
+
+  test('the headers of the file, which a linker maps in front of such a program, are none of it', () => {
+    const { bin } = stm32ElfToBin(buildElf32WithHeadersMapped(EM_ARM, { paddr: 0x08000800, data: code }));
+    expect([...bin.subarray(0, 0x800)].every((byte) => byte === 0xff)).toBe(true);
+    expect([...bin.subarray(0x800)]).toEqual([...code]);
   });
 
   test('an ELF for another machine, or with nothing in the flash, is refused', () => {

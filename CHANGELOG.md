@@ -10,6 +10,9 @@ re-uploaded: a broken release is fixed by the next patch version.
   build. The ELF becomes what the flash holds from `0x08000000` on; a program
   linked to run behind a bootloader keeps its place, and the server refuses it
   with the reason.
+- An `.elf` no longer brings its own file headers into the image when the
+  linker mapped them in front of the program, as it does for one linked behind
+  a small bootloader: the image is what `objcopy` writes.
 
 ## Installers (2026-12, no release)
 
