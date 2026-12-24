@@ -78,6 +78,8 @@ export const FAMILY_FORMAT: Partial<Record<Family, WireFormat>> = {
   rp2350: 'bin',
   'xiao-arm': 'hex',
   esp32: 'esp-merged',
+  // An Intel HEX goes as it is (firmware/detect.ts).
+  stm32: 'bin',
 };
 
 /** The in-browser ESP32 engines and the chip each one emulates. */

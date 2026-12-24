@@ -5,7 +5,7 @@ import { espTargetOf, LIMITS, wireFormatFor, type BoardCapability, type EspTarge
 import type { FirmwareRef } from '../config/resolve.ts';
 import type { WireFormat } from '../protocol/messages.ts';
 import { looksLikeHex, validateIntelHex } from './hex.ts';
-import { armElfToHex, avrElfToHex, EM_AVR, isElf, parseElf, machineName, rp2ElfToBin, RP2_FLASH_BASE, RP2_FLASH_SIZE } from './elf.ts';
+import { armElfToHex, avrElfToHex, EM_AVR, isElf, parseElf, machineName, rp2ElfToBin, RP2_FLASH_BASE, RP2_FLASH_SIZE, stm32ElfToBin } from './elf.ts';
 import { isUf2, parseUf2, uf2ToBin, uf2ToHex, UF2_FAMILY, UF2_FAMILY_NAMES } from './uf2.ts';
 import { ESP_BOOTLOADER_OFFSET, ESP_CHIP_IDS, espImageChipId, isEspImage, isMergedImage, looksLikeFlasherArgs, prepareBareApp, prepareFromFlasherArgs, prepareMerged } from './esp32.ts';
 
@@ -138,6 +138,23 @@ function convertForBoard(ref: FirmwareRef, board: BoardCapability): PreparedFirm
       if (sniffed === 'elf') return { format, bytes: utf8(armElfToHex(bytes, file)), description: 'ELF -> Intel HEX', sniffed, warnings };
       if (sniffed === 'uf2') return { format, bytes: utf8(uf2ToHex(bytes, [UF2_FAMILY.NRF52840], file)), description: 'UF2 -> Intel HEX', sniffed, warnings };
       mismatch(file, describeSniff(sniffed), 'XIAO ARM', '.hex, .elf or .uf2');
+    }
+    case 'stm32': {
+      if (sniffed === 'hex') {
+        const stats = validateIntelHex(new TextDecoder().decode(bytes), file);
+        if (!stats.hasEof) warnings.push({ code: 'hex_no_eof', message: `${file}: no end-of-file record` });
+        return { format: 'hex', bytes, description: 'Intel HEX', sniffed, warnings };
+      }
+      if (sniffed === 'elf') {
+        const { bin, skipped } = stm32ElfToBin(bytes, file);
+        if (skipped) warnings.push({ code: 'elf_segments_skipped', message: `${file}: ${skipped} non-flash segment(s) skipped` });
+        return { format, bytes: bin, description: 'ELF -> flash image', sniffed, warnings };
+      }
+      if (sniffed === 'bin' || sniffed === 'esp-image') {
+        if (sniffed === 'esp-image') warnings.push({ code: 'suspicious_image', message: `${file}: starts like an ESP32 image but the board is ${board.kind}` });
+        return { format, bytes, description: 'raw flash image', sniffed: 'bin', warnings };
+      }
+      mismatch(file, describeSniff(sniffed), 'STM32', '.bin, .hex or .elf');
     }
     case 'esp32': {
       const target = espTargetOf(board);
