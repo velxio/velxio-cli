@@ -176,6 +176,7 @@ Names match wokwi-cli's so a migrating job changes one line.
 | `--expect-text <s>` | pass when this text appears on serial (a final `wait-serial`) |
 | `--fail-text <s>` | fail as soon as this text appears on any board's serial |
 | `--timeout <ms>` | simulated-time budget, default 30000 |
+| `--queue-timeout <s>` | how long to wait when your plan's jobs or the service are full (default 1800; 0 fails at once). Nothing is billed while it waits |
 | `--timeout-exit-code <n>` | exit code when the budget is reached, default 42 (`0` = "run N seconds and collect serial") |
 | `--interactive` | forward stdin to the primary board's serial |
 | `--serial-log-file <file>` | the serial bytes the server relays, as printed on stdout. The relay stops at 4 MiB per run (`serial_truncated`), and the log stops with it; matching in the runner continues |
