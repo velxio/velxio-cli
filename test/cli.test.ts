@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PLANNED, PLANNED_BOOTLOADER_AT, PLANNED_CHIP_ID } from './helpers/plannedBoard.ts';
 import { snapshot } from '../src/capabilities/index.ts';
 import { fakeServer } from './helpers/fakeServer.ts';
 import { buildMergedImage } from './helpers/binaries.ts';
@@ -123,7 +124,7 @@ describe('velxio-cli process', () => {
       // A board CI does not run yet is refused here too, so `init` never
       // writes a project that cannot be run. esp32-cam used to be the case in
       // point and now runs, so the example is one that is still held back.
-      const planned = await run(['init', '--force', '--server', DEAD, '--board', 'stm32-bluepill', dir]);
+      const planned = await run(['init', '--force', '--server', DEAD, '--board', PLANNED.kind, dir]);
       expect(planned.code).toBe(2);
       expect(planned.stderr).toContain('not available in Velxio CI yet');
     } finally {
@@ -132,7 +133,7 @@ describe('velxio-cli process', () => {
   });
 
   test('init asks the server about a kind the built-in list does not run: ready there, both files are written', async () => {
-    const kind = 'dfrobot-firebeetle2-esp32e';
+    const kind = PLANNED.kind;
     expect(snapshot.boards.find((b) => b.kind === kind)?.status).toBe('planned');
     const srv = boardsServer({ [kind]: { status: 'ready', supported_in: null } });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'velxio-cli-init-live-'));
@@ -145,11 +146,11 @@ describe('velxio-cli process', () => {
       const d = JSON.parse(fs.readFileSync(path.join(dir, 'diagram.json'), 'utf8')) as { parts: Array<{ type: string }> };
       expect(d.parts[0]?.type).toBe(`board-velxio-${kind}`);
       expect(srv.httpRequests).toEqual([{ path: '/api/pro/ci/capabilities', authorization: null }]);
-      // The project it wrote lints against the same server, with a classic ESP32 image (its engine is esp32js).
+      // The project it wrote lints against the same server, with an image for its chip.
       fs.mkdirSync(path.join(dir, 'build'));
-      fs.writeFileSync(path.join(dir, 'build', 'firmware.merged.bin'), buildMergedImage(0, 0x1000));
+      fs.writeFileSync(path.join(dir, 'build', 'firmware.merged.bin'), buildMergedImage(PLANNED_CHIP_ID, PLANNED_BOOTLOADER_AT));
       const lint = await run(['lint', '--server', srv.url, dir]);
-      expect(lint.stderr).toBe('');
+      expect(lint.stderr).not.toContain('error');
       expect(lint.code).toBe(0);
       expect(lint.stdout).toContain('-> esp-merged');
       expect(lint.stdout).toContain(`ok   board ${kind} ready on ${srv.url}`);
@@ -171,18 +172,18 @@ describe('velxio-cli process', () => {
   });
 
   test('init: a row the server calls planned is refused with the server\'s label; no server, the refusal says so', async () => {
-    const srv = boardsServer({ 'dfrobot-firebeetle2-esp32e': { label: 'FireBeetle 2 ESP32-E (new label)', supported_in: 'its proof run in CI' } });
+    const srv = boardsServer({ [PLANNED.kind]: { label: 'FireBeetle 2 ESP32-E (new label)', supported_in: 'its proof run in CI' } });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'velxio-cli-init-live-'));
     try {
-      const planned = await run(['init', '--server', srv.url, '--board', 'dfrobot-firebeetle2-esp32e', dir]);
+      const planned = await run(['init', '--server', srv.url, '--board', PLANNED.kind, dir]);
       expect(planned.code).toBe(2);
-      expect(planned.stderr).toContain(`error (board_not_supported_in_ci): board kind "dfrobot-firebeetle2-esp32e" is not available in Velxio CI yet; checked with ${srv.url}`);
-      expect(planned.stderr).toContain('hint: dfrobot-firebeetle2-esp32e (FireBeetle 2 ESP32-E (new label)): it is planned for its proof run in CI');
+      expect(planned.stderr).toContain(`error (board_not_supported_in_ci): board kind "${PLANNED.kind}" is not available in Velxio CI yet; checked with ${srv.url}`);
+      expect(planned.stderr).toContain(`hint: ${PLANNED.kind} (FireBeetle 2 ESP32-E (new label)): it is planned for its proof run in CI`);
       expect(fs.existsSync(path.join(dir, 'velxio.toml'))).toBe(false);
       const unknown = await run(['init', '--server', srv.url, '--board', 'no-such-board', dir]);
       expect(unknown.code).toBe(2);
       expect(unknown.stderr).toContain(`unknown board kind "no-such-board"; ${srv.url} does not list it either`);
-      const dead = await run(['init', '--server', DEAD, '--board', 'dfrobot-firebeetle2-esp32e', dir]);
+      const dead = await run(['init', '--server', DEAD, '--board', PLANNED.kind, dir]);
       expect(dead.code).toBe(2);
       expect(dead.stderr).toContain('is not available in Velxio CI yet; could not reach http://127.0.0.1:1 to check');
       expect(dead.stderr).toContain(`the built-in list is from ${snapshot.generated_at.slice(0, 10)}`);
@@ -198,9 +199,7 @@ describe('velxio-cli process', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('arduino-uno');
     expect(r.stdout).toContain('board-esp32-s3-devkitc-1');
-    expect(r.stdout).toMatch(/stm32-bluepill .* planned \(phase-\d\)/);
-    // Launch control is its own status in the listing, not a phase.
-    expect(r.stdout).toMatch(/esp32-p4-preview .* planned \(launch\)/);
+    expect(r.stdout).toMatch(new RegExp(`${PLANNED.kind} .* planned \\(${PLANNED.supported_in}\\)`));
     expect(r.stdout).toMatch(/esp32-devkit-c-v4 .* ready/);
     // Counted from the snapshot, so the weekly refresh pull request does not
     // have to edit this test (scripts/update-snapshot.ts, snapshot.yml).

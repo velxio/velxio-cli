@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { boardTable, snapshot } from '../src/capabilities/index.ts';
+import { PLANNED, PLANNED_WOKWI } from './helpers/plannedBoard.ts';
 import { analyseDiagram, parseDiagram, pickWokwiBoard } from '../src/diagram/wokwi.ts';
 import { analyseVlx, parseVlx } from '../src/vlx/vlx.ts';
 import { decodeProjectText } from '../src/config/text.ts';
@@ -9,6 +11,13 @@ import { thrown } from './helpers/thrown.ts';
 function diagram(parts: unknown[], connections: unknown[] = []): string {
   return JSON.stringify({ version: 1, parts, connections });
 }
+
+/** The built-in list with the P4 preview held back by launch control, as it once was. */
+const HELD = boardTable(
+  snapshot.boards.map((b) => (b.kind === 'esp32-p4-preview' ? { ...b, status: 'planned', supported_in: 'launch' } : b)),
+  snapshot.unsupported_wokwi_types,
+  () => false,
+);
 
 describe('project files saved by Windows tools', () => {
   test('a diagram.json and a .vlx with a UTF-8 BOM, or in UTF-16 LE or BE, parse', () => {
@@ -84,16 +93,16 @@ describe('diagram.json', () => {
     // spells a board with no Wokwi type of its own.
     expect(pico2.hints.join(' ')).toContain('runs today is xiao-rp2350');
     expect(pico2.hints.join(' ')).toContain('use board-velxio-xiao-rp2350');
-    const bluepill = thrown(() => analyseDiagram(parseDiagram(diagram([{ id: 'b', type: 'board-stm32-bluepill' }]))));
-    expect(bluepill.code).toBe('board_not_supported_in_ci');
-    expect(bluepill.message).toContain('planned for phase-4');
+    const held = thrown(() => analyseDiagram(parseDiagram(diagram([{ id: 'b', type: PLANNED_WOKWI.wokwi_types[0]! }]))));
+    expect(held.code).toBe('board_not_supported_in_ci');
+    expect(held.message).toContain(`planned for ${PLANNED_WOKWI.supported_in}`);
   });
 
   test('a board held back by launch control says so, not a phase', () => {
     // The distinction the message has to carry: the P4 preview devkit is not
     // waiting on an engine (the P4 engine runs the Function EV today), it is
     // waiting on a product decision.
-    const e = thrown(() => analyseDiagram(parseDiagram(diagram([{ id: 'esp', type: 'board-esp32-p4-preview' }]))));
+    const e = thrown(() => analyseDiagram(parseDiagram(diagram([{ id: 'esp', type: 'board-esp32-p4-preview' }])), 'diagram.json', HELD));
     expect(e.code).toBe('board_not_supported_in_ci');
     expect(e.message).toContain('board-esp32-p4-preview');
     expect(e.message).toContain('waiting on its public launch');
@@ -208,10 +217,10 @@ describe('.vlx', () => {
   test('unknown board kinds are an error while the snapshot is fresh; planned ones name the phase', () => {
     const one = (boardKind: string) => JSON.stringify({ ...payload, boards: [{ id: 'b', boardKind, x: 0, y: 0, activeFileGroupId: 'g' }], activeBoardId: 'b' });
     expect(thrown(() => analyseVlx(parseVlx(one('not-a-board')))).message).toContain("not in this CLI's board list");
-    const planned = thrown(() => analyseVlx(parseVlx(one('stm32-bluepill'))));
+    const planned = thrown(() => analyseVlx(parseVlx(one(PLANNED.kind))));
     expect(planned.code).toBe('board_not_supported_in_ci');
-    expect(planned.message).toContain('planned for phase-4');
-    const embargoed = thrown(() => analyseVlx(parseVlx(one('dfrobot-beetle-rp2040'))));
+    expect(planned.message).toContain(`planned for ${PLANNED.supported_in}`);
+    const embargoed = thrown(() => analyseVlx(parseVlx(one('esp32-p4-preview')), 'project.vlx', HELD));
     expect(embargoed.code).toBe('board_not_supported_in_ci');
     expect(embargoed.message).toContain('waiting on its public launch');
     // And the RP2350 boards that used to sit here now run.

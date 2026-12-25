@@ -7,6 +7,8 @@ export interface HandshakeFailure {
   hints: string[];
   code: string;
   exitCode: number;
+  /** The token is good and CI is on: trying later may work. */
+  busy?: boolean;
 }
 
 /**
@@ -44,5 +46,6 @@ export async function diagnoseRefusedSocket(server: string, token: string, cliVe
     ],
     code: 'connect',
     exitCode: EXIT.SERVER,
+    busy: true,
   };
 }

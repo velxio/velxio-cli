@@ -11,14 +11,22 @@ export class TtyRenderer implements Renderer {
   readonly json = false;
   private lastState: string | null = null;
   private lastQueuePos: number | null = null;
+  /** The last serial byte printed did not end its line. */
+  private midLine = false;
 
   constructor(
     private readonly out: Output,
     private readonly quiet = false,
   ) {}
 
+  /** Serial and status share a terminal: a status line starts its own line. */
+  private err(text: string): void {
+    this.out.stderr(this.midLine ? `\n${text}` : text);
+    this.midLine = false;
+  }
+
   private line(text: string): void {
-    if (!this.quiet) this.out.stderr(text + '\n');
+    if (!this.quiet) this.err(text + '\n');
   }
 
   welcome(w: Welcome, cliVersion: string): void {
@@ -54,6 +62,7 @@ export class TtyRenderer implements Renderer {
 
   serial(_boardId: string, bytes: Uint8Array): void {
     this.out.stdout(bytes);
+    if (bytes.length) this.midLine = bytes[bytes.length - 1] !== 0x0a;
   }
 
   step(s: StepMsg, description: string): void {
@@ -95,20 +104,20 @@ export class TtyRenderer implements Renderer {
     const billed = `billed ${n(e.billed_ms, (ms) => `${Math.round(ms / 1000)} s`)}`;
     const wall = n(e.wall_ms, (ms) => `${(ms / 1000).toFixed(1)} s`);
     const url = e.run_url ? ` · ${e.run_url}` : '';
-    this.out.stderr(`${head}${detail} ${when} (${wall} wall) · ${billed}${url} · exit ${exitCode}\n`);
+    this.err(`${head}${detail} ${when} (${wall} wall) · ${billed}${url} · exit ${exitCode}\n`);
   }
 
   rejected(r: RunRejected, exitCode: number): void {
-    this.out.stderr(`rejected (${r.code}): ${r.message}\n`);
-    for (const h of r.hints ?? []) this.out.stderr(`  hint: ${h}\n`);
-    if (r.detail && Object.keys(r.detail).length) this.out.stderr(`  detail: ${JSON.stringify(r.detail)}\n`);
-    this.out.stderr(`exit ${exitCode}\n`);
+    this.err(`rejected (${r.code}): ${r.message}\n`);
+    for (const h of r.hints ?? []) this.err(`  hint: ${h}\n`);
+    if (r.detail && Object.keys(r.detail).length) this.err(`  detail: ${JSON.stringify(r.detail)}\n`);
+    this.err(`exit ${exitCode}\n`);
   }
 
   error(message: string, hints: string[], code: string, exitCode: number): void {
-    this.out.stderr(`error${code && code !== 'config' ? ` (${code})` : ''}: ${message}\n`);
-    for (const h of hints) this.out.stderr(`  hint: ${h}\n`);
-    this.out.stderr(`exit ${exitCode}\n`);
+    this.err(`error${code && code !== 'config' ? ` (${code})` : ''}: ${message}\n`);
+    for (const h of hints) this.err(`  hint: ${h}\n`);
+    this.err(`exit ${exitCode}\n`);
   }
 
   note(text: string): void {

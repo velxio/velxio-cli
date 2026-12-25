@@ -4,7 +4,30 @@ Each `## <version>` section is the text of that GitHub release; the release
 workflow refuses a tag without one. A published release is never rebuilt or
 re-uploaded: a broken release is fixed by the next patch version.
 
-## Unreleased
+## 0.2.5
+
+A run that has to wait, waits.
+
+- When your account already has as many runs open as it may, or the service is
+  full or restarting, `run` says so and tries again for up to 30 minutes
+  instead of ending with exit 4 or 5. A GitHub Actions matrix with more boards
+  than your plan runs at once now finishes; before, the legs over the limit
+  went red. `--queue-timeout <seconds>` sets the wait, and 0 brings the old
+  behaviour back. Nothing is billed while it waits.
+
+A first run is easier to get right.
+
+- `init` finds the PlatformIO, Arduino or ESP-IDF project in the folder and
+  points `velxio.toml` at the firmware that project builds. On PlatformIO it
+  takes the board from `platformio.ini` too.
+- `init --board` with a name that is close to a real one lists the likely ones.
+- When the firmware file is not there, the error lists the firmware files that
+  are in the build folders.
+- A run with no text to wait for and no scenario starts with a warning that it
+  checks nothing (`nothing_to_check`).
+- A status line no longer lands in the middle of a line of serial output.
+
+Boards.
 
 - STM32 boards take firmware: the `.bin`, the `.hex` or the `.elf` of the
   build. The ELF becomes what the flash holds from `0x08000000` on; a program
@@ -13,6 +36,7 @@ re-uploaded: a broken release is fixed by the next patch version.
 - An `.elf` no longer brings its own file headers into the image when the
   linker mapped them in front of the program, as it does for one linked behind
   a small bootloader: the image is what `objcopy` writes.
+- The built-in board list is the one of 2026-12-25.
 
 ## Installers (2026-12, no release)
 

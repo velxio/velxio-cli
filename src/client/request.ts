@@ -1,3 +1,4 @@
+import { builtFirmware } from '../firmware/builds.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configError, type Warning } from '../errors.ts';
@@ -156,6 +157,12 @@ export function prepareRun(dirArg: string, flags: RunFlags, table: BoardTable = 
   let firmwareLabel: string | null = null;
   const firmwareManifest: RunCreate['firmware'] = [];
   if (project.firmware) {
+    if (!fs.existsSync(project.firmware.path)) {
+      const built = builtFirmware(project.dir);
+      throw configError(`firmware not found: ${project.firmware.path} (from ${project.firmware.origin})`, [
+        built.length ? `this project holds ${built.join(', ')}: name that one instead` : 'build the firmware first, or name the file your build writes',
+      ]);
+    }
     const fw = primary.capability ? prepareFirmware(project.firmware, primary.capability) : prepareFirmwareForUnknownBoard(project.firmware, primary.kind);
     warnings.push(...fw.warnings);
     const name = blobName('fw-', primary.id);
