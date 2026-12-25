@@ -11,6 +11,8 @@ export type Script = (ws: ServerWebSocket<unknown>, msg: Record<string, unknown>
 export interface FakeServerOptions {
   /** Close right after the upgrade (a server that accepts, then refuses). */
   closeOnOpen?: [number, string];
+  /** closeOnOpen for the first n sockets only. */
+  closeFirst?: number;
   /** Answer the upgrade with this HTTP status, as uvicorn does for a close before accept(). */
   rejectUpgrade?: number;
   /** Plain HTTP routes (e.g. GET /api/pro/ci/whoami). */
@@ -25,6 +27,7 @@ export interface FakeServerOptions {
 export function fakeServer(script: Script, opts: FakeServerOptions = {}) {
   const state: FakeState = { received: [], binaryBytes: [], blobs: new Map() };
   let seq = 0;
+  let opened = 0;
   const headers: Record<string, string> = {};
   const httpRequests: Array<{ path: string; authorization: string | null }> = [];
   let pendingBlob: string | null = null;
@@ -43,7 +46,8 @@ export function fakeServer(script: Script, opts: FakeServerOptions = {}) {
     },
     websocket: {
       open(ws) {
-        if (opts.closeOnOpen) ws.close(opts.closeOnOpen[0], opts.closeOnOpen[1]);
+        opened += 1;
+        if (opts.closeOnOpen && opened <= (opts.closeFirst ?? Infinity)) ws.close(opts.closeOnOpen[0], opts.closeOnOpen[1]);
       },
       message(ws, raw) {
         const send = (o: Record<string, unknown>) => ws.send(JSON.stringify({ seq: ++seq, ...o }));

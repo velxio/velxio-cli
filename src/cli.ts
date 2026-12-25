@@ -9,6 +9,7 @@ import { initCommand } from './commands/init.ts';
 import { loginCommand } from './commands/login.ts';
 import { whoamiCommand } from './commands/whoami.ts';
 import { boardsCommand } from './commands/boards.ts';
+import { QUEUE_TIMEOUT_S } from './client/queue.ts';
 import type { Session } from './client/ws.ts';
 
 function intArg(value: string): number {
@@ -68,6 +69,7 @@ const run = program.command('run [dir]', { isDefault: true }).description('run t
 common(circuitFlags(run))
   .option('--timeout <ms>', 'simulated-time budget in ms', intArg, 30000)
   .option('--timeout-exit-code <n>', 'exit code when the budget is reached', intArg, EXIT.TIMEOUT_DEFAULT)
+  .option('--queue-timeout <s>', 'seconds to wait for room when your plan\'s jobs or the service are full (0: fail at once)', intArg, QUEUE_TIMEOUT_S)
   .option('--interactive', 'forward stdin to the primary board serial')
   .option('--serial-log-file <file>', 'write the serial the server relays (up to 4 MiB per run) to this file')
   .addOption(new Option('--vcd-file <file>', 'VCD trace (not supported yet)').hideHelp())

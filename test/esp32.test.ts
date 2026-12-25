@@ -250,7 +250,7 @@ describe('the ESP32-C5 and the chip a row publishes (C5)', () => {
       expect(unknownChip.code).toBe('unknown_esp_target');
       expect(unknownChip.message).toBe('board future-c61 targets esp32c61, a chip this CLI build cannot check firmware for');
       expect(unknownChip.hints).toEqual(['upgrade the CLI']);
-      const unknownEngine = thrown(() => prepareFirmware(ref('c3.bin'), { ...base, kind: 'future-h2', engine: 'esp32h2js' }));
+      const unknownEngine = thrown(() => prepareFirmware(ref('c3.bin'), { ...base, kind: 'future-h2', engine: 'esp32h2js', target: undefined }));
       expect(unknownEngine.code).toBe('unknown_esp_target');
       expect(unknownEngine.message).toBe('board future-h2 runs on engine esp32h2js, whose ESP32 chip this CLI build does not know');
     } finally {

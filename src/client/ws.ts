@@ -5,6 +5,7 @@ import { EXIT, type Warning } from '../errors.ts';
 import { wsUrl } from '../credentials.ts';
 import { BLOB_CHUNK_BYTES, SUBPROTOCOL, WS_PATH, type ClientMessage, type RunCreate, type ScreenshotMsg, type ServerMessage } from '../protocol/messages.ts';
 import { describeClose, exitCodeForClose, exitCodeForEnd, exitCodeForReject } from '../protocol/exitCodes.ts';
+import { isBusyCode } from './queue.ts';
 import { diagnoseRefusedSocket } from './handshake.ts';
 import { planRequiredHint, tokenRefusedHint, userAgent } from './http.ts';
 import type { ScreenshotSpec } from '../scenario/scenario.ts';
@@ -43,6 +44,14 @@ export interface SessionOptions {
   idleTimeoutMs?: number;
   /** How long Ctrl-C waits for the cancelled run.end (default 5 s). */
   cancelWaitMs?: number;
+  /** A later try of the same run (client/queue.ts): the banner was printed. */
+  repeat?: boolean;
+  onWelcome?: () => void;
+  /**
+   * The service has no room now. True: the caller will try again, so nothing
+   * is reported. `reached` is false when the socket itself was refused.
+   */
+  onBusy?: (message: string, reached: boolean) => boolean;
 }
 
 export interface Session {
@@ -276,6 +285,11 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
       case 'welcome': {
         if (welcomeTimer) clearTimeout(welcomeTimer);
         phase = 'welcomed';
+        opts.onWelcome?.();
+        if (opts.repeat) {
+          send(req.create);
+          break;
+        }
         r.welcome(msg, opts.cliVersion);
         if (opts.projectSummary) r.project(opts.projectSummary);
         const warnings = Array.isArray(msg.warnings) ? msg.warnings : [];
@@ -293,6 +307,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
         break;
       case 'run.rejected': {
         const code = exitCodeForReject(msg.code);
+        if (isBusyCode(msg.code) && opts.onBusy?.(msg.message, true)) {
+          finish(code);
+          break;
+        }
         r.rejected(msg, code);
         finish(code);
         break;
@@ -448,6 +466,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
       // pre-accept 44xx close into a 403) or an unreachable server.
       void diagnoseRefusedSocket(opts.server, opts.token, opts.cliVersion, ev.code, ev.reason).then((f) => {
         if (finished) return;
+        if (f.busy && opts.onBusy?.('Velxio CI refused the connection: too many open runs for this token, or too many tries in a minute.', false)) {
+          finish(f.exitCode);
+          return;
+        }
         r.error(f.message, f.hints, f.code, f.exitCode);
         finish(f.exitCode);
       });
@@ -455,6 +477,10 @@ export function startSession(req: RunRequest, opts: SessionOptions): Session {
     }
     if (phase === 'connecting' || phase === 'hello' || phase === 'welcomed') {
       const code = exitCodeForClose(ev.code);
+      if (ev.code === 4429 && opts.onBusy?.(`${describeClose(ev.code, ev.reason)}.`, true)) {
+        finish(code);
+        return;
+      }
       const hints: string[] = [];
       if (ev.code === 4401) hints.push(tokenRefusedHint(opts.server));
       if (ev.code === 4402) hints.push(planRequiredHint(opts.server));

@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { CliError, EXIT } from '../errors.ts';
 import { resolveServer, resolveToken } from '../credentials.ts';
-import { startSession, type Session } from '../client/ws.ts';
+import { startQueuedSession } from '../client/queue.ts';
+import type { Session } from '../client/ws.ts';
 import { VERSION } from '../version.ts';
 import type { Output } from '../ui/types.ts';
 import { makeRenderer, reportError, type CommonOptions } from './common.ts';
@@ -25,6 +26,8 @@ export interface RunOptions extends CommonOptions {
   screenshotTolerance?: number;
   vcdFile?: string;
   allowUnsupported?: boolean;
+  /** Seconds to wait for room when the service refuses the run for now. */
+  queueTimeout?: number;
 }
 
 export interface RunIo {
@@ -64,12 +67,16 @@ export async function runCommand(dirArg: string, opts: RunOptions, io: RunIo): P
       requireFirmware: true,
     }, { server: () => server });
     for (const w of prepared.warnings) r.warning(w, 'cli');
+    if (!prepared.request.create.plan.length && !opts.failText && !opts.interactive) {
+      r.warning({ code: 'nothing_to_check', message: 'no --expect-text, --fail-text or scenario: the run only prints the serial output and ends as a timeout (--timeout-exit-code 0 makes that exit 0)' }, 'cli');
+    }
     if (opts.interactive && !io.stdinIsTTY) r.warning({ code: 'interactive_no_tty', message: '--interactive without a terminal: stdin is forwarded until it closes' }, 'cli');
     if (opts.interactive && prepared.request.create.plan.some((s) => s.kind === 'write-serial')) {
       r.note('interactive input and scenario write-serial steps share the primary UART in arrival order');
     }
     const serialLogFile = opts.serialLogFile ? path.resolve(prepared.project.dir, opts.serialLogFile) : null;
-    const session = startSession(prepared.request, {
+    const session = startQueuedSession(prepared.request, {
+      queueTimeoutMs: opts.queueTimeout === undefined ? undefined : opts.queueTimeout * 1000,
       server,
       token,
       cliVersion: VERSION,

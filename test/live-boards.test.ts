@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PLANNED, PLANNED_BOOTLOADER_AT, PLANNED_CHIP_ID } from './helpers/plannedBoard.ts';
 import { boardTable, snapshot, SNAPSHOT_TABLE, type BoardCapability } from '../src/capabilities/index.ts';
 import { CAPABILITIES_PATH, fetchLiveBoards, forgetLiveBoards, LIVE_TIMEOUT_MS, overlayLive } from '../src/capabilities/live.ts';
 import { prepareRun, type RunFlags } from '../src/client/request.ts';
@@ -41,16 +42,16 @@ function futureBoardProject(): string {
   });
 }
 
-/** A kind the snapshot calls planned (waiting on launch), with a correct classic ESP32 image. */
+/** A kind the snapshot calls planned (waiting on launch), with a correct image for its chip. */
 function fireBeetleProject(vlx = false): string {
-  const kind = 'dfrobot-firebeetle2-esp32e';
+  const kind = PLANNED.kind;
   const circuit: Record<string, string> = vlx
     ? { 'circuit.vlx': JSON.stringify({ format: 'velxio-project', version: 1, boards: [{ id: 'fb', boardKind: kind }], activeBoardId: 'fb', fileGroups: {}, components: [], wires: [] }) }
     : { 'diagram.json': JSON.stringify({ version: 1, parts: [{ id: 'fb', type: `board-velxio-${kind}` }], connections: [] }) };
   return tmpProject({
     'velxio.toml': `[velxio]\nversion = 1\nfirmware = "fw.bin"\n${vlx ? 'project = "circuit.vlx"\n' : ''}`,
     ...circuit,
-    'fw.bin': buildMergedImage(0, 0x1000),
+    'fw.bin': buildMergedImage(PLANNED_CHIP_ID, PLANNED_BOOTLOADER_AT),
   });
 }
 
@@ -136,13 +137,13 @@ describe('the board gate asks the server only when the built-in list refuses or 
   test('a kind the snapshot calls planned is sent when the server says ready, for a diagram and a .vlx', async () => {
     for (const vlx of [false, true]) {
       const dir = fireBeetleProject(vlx);
-      const srv = liveServer({ 'dfrobot-firebeetle2-esp32e': { status: 'ready', supported_in: null } });
+      const srv = liveServer({ [PLANNED.kind]: { status: 'ready', supported_in: null } });
       try {
         expect(thrown(() => prepareRun(dir, FLAGS)).code).toBe('board_not_supported_in_ci');
         const prepared = await prepareRunAsking(dir, FLAGS, { server: () => srv.url });
-        expect(prepared.request.create.boards).toEqual([{ id: 'fb', kind: 'dfrobot-firebeetle2-esp32e' }]);
+        expect(prepared.request.create.boards).toEqual([{ id: 'fb', kind: PLANNED.kind }]);
         expect(prepared.request.create.firmware).toEqual([{ board_id: 'fb', blob: 'fw-fb', format: 'esp-merged' }]);
-        expect(prepared.warnings).toEqual([]);
+        expect(prepared.warnings.map((w) => w.code)).toEqual(PLANNED.warnings);
       } finally {
         srv.stop();
         rmTmp(dir);
@@ -171,12 +172,12 @@ describe('the board gate asks the server only when the built-in list refuses or 
 
   test('a row the server calls planned is refused with the server label', async () => {
     const dir = fireBeetleProject();
-    const srv = liveServer({ 'dfrobot-firebeetle2-esp32e': { label: 'FireBeetle 2 (server label)', supported_in: 'its proof run in CI' } });
+    const srv = liveServer({ [PLANNED.kind]: { label: 'FireBeetle 2 (server label)', supported_in: 'its proof run in CI' } });
     try {
       const e = await rejected(prepareRunAsking(dir, FLAGS, { server: () => srv.url }));
       expect(e.code).toBe('board_not_supported_in_ci');
       expect(e.message).toEndWith(`is not available in Velxio CI yet: it is planned for its proof run in CI; checked with ${srv.url}`);
-      expect(e.hints[0]).toBe('dfrobot-firebeetle2-esp32e (FireBeetle 2 (server label)): it is planned for its proof run in CI');
+      expect(e.hints[0]).toBe(`${PLANNED.kind} (FireBeetle 2 (server label)): it is planned for its proof run in CI`);
       expect(e.message).not.toContain('could not reach');
     } finally {
       srv.stop();
@@ -343,7 +344,7 @@ describe('the board gate asks the server only when the built-in list refuses or 
 describe('a ready row whose ESP32 chip this build does not know (C4 with C5)', () => {
   test('the server row that names the chip is used; without the server, the refusal says so', async () => {
     // A built-in list where esp32-c3 runs on an engine this build cannot map.
-    const rows = snapshot.boards.map((b) => (b.kind === 'esp32-c3' ? { ...b, engine: 'esp32c3js-next' } : b));
+    const rows = snapshot.boards.map((b) => (b.kind === 'esp32-c3' ? { ...b, engine: 'esp32c3js-next', target: undefined } : b));
     const base = boardTable(rows, snapshot.unsupported_wokwi_types, () => false);
     const dir = tmpProject({
       'velxio.toml': '[velxio]\nversion = 1\nfirmware = "fw.bin"\n',
@@ -372,7 +373,7 @@ describe('run and lint use the gate', () => {
   test('run sends a kind the snapshot calls planned once the server says ready', async () => {
     const dir = fireBeetleProject();
     const srv = liveServer(
-      { 'dfrobot-firebeetle2-esp32e': { status: 'ready', supported_in: null } },
+      { [PLANNED.kind]: { status: 'ready', supported_in: null } },
       {
         ws: (ws, msg, _state, send) => {
           if (msg.t === 'hello') send(WELCOME);
@@ -390,7 +391,7 @@ describe('run and lint use the gate', () => {
       expect(out.err()).not.toContain('error');
       expect(code).toBe(0);
       const create = srv.state.received.find((m) => m.t === 'run.create') as { boards: unknown; firmware: Array<{ format: string }> };
-      expect(create.boards).toEqual([{ id: 'fb', kind: 'dfrobot-firebeetle2-esp32e' }]);
+      expect(create.boards).toEqual([{ id: 'fb', kind: PLANNED.kind }]);
       expect(create.firmware[0]?.format).toBe('esp-merged');
       expect(srv.httpRequests.map((r) => r.path)).toEqual([CAPABILITIES_PATH]);
     } finally {
@@ -401,11 +402,11 @@ describe('run and lint use the gate', () => {
 
   test('lint: the server row passes, --offline keeps the built-in refusal and asks nothing', async () => {
     const dir = fireBeetleProject();
-    const srv = liveServer({ 'dfrobot-firebeetle2-esp32e': { status: 'ready', supported_in: null } });
+    const srv = liveServer({ [PLANNED.kind]: { status: 'ready', supported_in: null } });
     try {
       const online = capture();
       expect(await lintCommand(dir, { server: srv.url }, online, {})).toBe(0);
-      expect(online.out()).toContain(`ok   board dfrobot-firebeetle2-esp32e ready on ${srv.url}`);
+      expect(online.out()).toContain(`ok   board ${PLANNED.kind} ready on ${srv.url}`);
       const offline = capture();
       expect(await lintCommand(dir, { server: srv.url, offline: true }, offline, {})).toBe(2);
       expect(offline.err()).toContain('error (board_not_supported_in_ci)');

@@ -4,6 +4,7 @@ import { CliError, EXIT } from '../errors.ts';
 import { boardByKind, isReady, notRunnableHints, readyBoards, SNAPSHOT_TABLE, VELXIO_BOARD_TYPE_PREFIX, type BoardCapability, type BoardTable } from '../capabilities/index.ts';
 import { overlayLive, unreachableNote } from '../capabilities/live.ts';
 import { resolveServer } from '../credentials.ts';
+import { findBuildProject } from '../firmware/builds.ts';
 import type { Output } from '../ui/types.ts';
 import { makeRenderer, reportError, type CommonOptions } from './common.ts';
 import { askServer, withNote } from './boardGate.ts';
@@ -30,11 +31,25 @@ const FIRMWARE_HINT: Record<string, string> = {
   esp32: 'build/firmware.merged.bin',
 };
 
+/** The kinds a mistyped one most likely means: `esp32c3`, `uno`, `pico`. */
+export function nearKinds(kind: string, table: BoardTable): string[] {
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const want = plain(kind);
+  if (want.length < 3) return [];
+  const kinds = readyBoards(table).map((b) => b.kind);
+  const same = kinds.filter((k) => plain(k) === want);
+  return same.length ? same : kinds.filter((k) => plain(k).includes(want)).slice(0, 5);
+}
+
 /** The row `init` writes a project for, or the refusal `table` gives. */
 function runnableBoard(kind: string, table: BoardTable): BoardCapability {
   const board = table.boardByKind(kind);
   if (!board) {
-    throw new CliError(`unknown board kind "${kind}"`, { exitCode: EXIT.CONFIG, hints: [`kinds CI runs today: ${readyBoards(table).map((b) => b.kind).join(', ')}`] });
+    const near = nearKinds(kind, table);
+    throw new CliError(`unknown board kind "${kind}"`, { exitCode: EXIT.CONFIG, hints: [
+      ...(near.length ? [`did you mean ${near.join(' or ')}?`] : []),
+      `kinds CI runs today: ${readyBoards(table).map((b) => b.kind).join(', ')}`,
+    ] });
   }
   if (!isReady(board)) {
     throw new CliError(`board kind "${kind}" is not available in Velxio CI yet`, { exitCode: EXIT.CONFIG, code: 'board_not_supported_in_ci', hints: notRunnableHints(board, '', table) });
@@ -68,7 +83,7 @@ function partTypeFor(kind: string, board: BoardCapability, fromServer: boolean):
 export async function initCommand(dirArg: string, opts: InitOptions, out: Output, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const r = makeRenderer(opts, out);
   try {
-    const kind = opts.board ?? 'arduino-uno';
+    const kind = opts.board ?? findBuildProject(path.resolve(dirArg), null)?.kind ?? 'arduino-uno';
     let board = boardByKind(kind);
     let fromServer = false;
     if (!board || !isReady(board)) {
@@ -107,12 +122,15 @@ export async function initCommand(dirArg: string, opts: InitOptions, out: Output
       parts: [{ type, id, top: 0, left: 0, attrs: {} }],
       connections: [],
     };
-    const firmware = FIRMWARE_HINT[board.family] ?? 'build/firmware.bin';
+    const build = findBuildProject(dir, board.family);
+    const firmware = build?.value ?? FIRMWARE_HINT[board.family] ?? 'build/firmware.bin';
     const toml = [
       '[velxio]',
       'version = 1',
       `board = "${kind}"`,
-      `firmware = "${firmware}"   # .hex | .elf | .uf2 | .bin | merged ESP32 image, relative to this file`,
+      build?.key === 'flasher_args'
+        ? `flasher_args = "${firmware}"   # ESP-IDF: names the bootloader, the partition table and the app`
+        : `firmware = "${firmware}"   # .hex | .elf | .uf2 | .bin | merged ESP32 image, relative to this file`,
       'diagram = "diagram.json"',
       '# scenario = "test.yaml"',
       '',
@@ -122,7 +140,8 @@ export async function initCommand(dirArg: string, opts: InitOptions, out: Output
     if (r.json) r.info('', { t: 'init', dir, files: ['velxio.toml', 'diagram.json'], board: kind });
     else {
       r.info(`wrote ${path.relative(process.cwd(), tomlPath) || tomlPath} and ${path.relative(process.cwd(), diagramPath) || diagramPath} (${kind})`);
-      r.info(`next: build your firmware to ${firmware}, then run \`velxio-cli --expect-text READY ${dirArg}\``);
+      const how = build ? `${build.tool} project: build it with \`${build.command}\` (it writes ${firmware})` : `build your firmware to ${firmware}`;
+      r.info(`next: ${how}, then run \`velxio-cli --expect-text READY ${dirArg}\``);
     }
     return EXIT.PASS;
   } catch (err) {
